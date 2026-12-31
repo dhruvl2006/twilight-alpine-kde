@@ -137,23 +137,35 @@ check_dependencies() {
 
 check_dependencies
 
-# Determine backup directory (reuse existing pre-theme backup on reinstall)
+# Determine backup directory (reuse existing v2 backup or convert legacy v1 backup)
 REUSING_BACKUP=0
+CONVERTING_LEGACY=0
 BACKUP_DIR=""
 if [ -f "$BACKUP_PTR" ]; then
     existing_dir="$(cat "$BACKUP_PTR")"
-    if [ -n "$existing_dir" ] && [ -d "$existing_dir" ] && [ -f "$existing_dir/manifest.version" ]; then
+    if [ -n "$existing_dir" ] && [ -d "$existing_dir" ]; then
         BACKUP_DIR="$existing_dir"
-        REUSING_BACKUP=1
+        if [ -f "$existing_dir/manifest.version" ]; then
+            REUSING_BACKUP=1
+        else
+            CONVERTING_LEGACY=1
+        fi
     fi
 fi
-if [ "$REUSING_BACKUP" -eq 0 ]; then
+if [ "$REUSING_BACKUP" -eq 0 ] && [ "$CONVERTING_LEGACY" -eq 0 ]; then
     BACKUP_DIR="$HOME/.cache/twilight-alpine-backup-$(date +%Y%m%d-%H%M%S)"
+fi
+
+backup_note=""
+if [ "$REUSING_BACKUP" -eq 1 ]; then
+    backup_note=" (reusing original)"
+elif [ "$CONVERTING_LEGACY" -eq 1 ]; then
+    backup_note=" (converting legacy backup)"
 fi
 
 printf 'Twilight Alpine KDE Installer\n'
 printf '  Target user : %s\n' "$USER"
-printf '  Backup dir  : %s%s\n' "$BACKUP_DIR" "$([ "$REUSING_BACKUP" -eq 1 ] && printf ' (reusing original)' || printf '')"
+printf '  Backup dir  : %s%s\n' "$BACKUP_DIR" "$backup_note"
 printf '  Dry run     : %s\n' "$([ "$DRY_RUN" -eq 1 ] && printf 'yes' || printf 'no')"
 printf '  Spotlight   : %s\n' "$([ "$WITH_SPOTLIGHT" -eq 1 ] && printf 'yes' || printf 'no')"
 printf '  Dynamic WP  : %s\n' "$([ "$WITH_DYNAMIC_WP" -eq 1 ] && printf 'yes' || printf 'no')"
@@ -169,6 +181,159 @@ fi
 
 BACKED_UP_LIST="$BACKUP_DIR/backed-up.list"
 CREATED_LIST="$BACKUP_DIR/created.list"
+declare -A DRY_LEGACY_RECORDED=()
+
+is_recorded() {
+    local rel="$1"
+    if [ "$DRY_RUN" -eq 1 ] && [ -n "${DRY_LEGACY_RECORDED[$rel]+x}" ]; then
+        return 0
+    fi
+    if [ "$DRY_RUN" -eq 1 ] && [ "$CONVERTING_LEGACY" -eq 1 ]; then
+        return 1
+    fi
+    if [ -f "$BACKED_UP_LIST" ] && grep -Fxq "$rel" "$BACKED_UP_LIST"; then
+        return 0
+    fi
+    if [ -f "$CREATED_LIST" ] && grep -Fxq "$rel" "$CREATED_LIST"; then
+        return 0
+    fi
+    return 1
+}
+
+record_legacy_created() {
+    local rel="$1"
+    [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ] || return 0
+    if is_recorded "$rel"; then
+        return 0
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+        DRY_LEGACY_RECORDED["$rel"]=1
+        printf '[dry-run] mark legacy-installed %s as created\n' "$HOME/$rel"
+    else
+        printf '%s\n' "$rel" >> "$CREATED_LIST"
+    fi
+}
+
+convert_legacy_backup() {
+    local -a legacy_map=(
+        "kdeglobals:.config/kdeglobals"
+        "plasmarc:.config/plasmarc"
+        "kwinrc:.config/kwinrc"
+        "plasmashellrc:.config/plasmashellrc"
+        "kscreenlockerrc:.config/kscreenlockerrc"
+        "plasmanotifyrc:.config/plasmanotifyrc"
+        "dolphinrc:.config/dolphinrc"
+        "plasma-org.kde.plasma.desktop-appletsrc:.config/plasma-org.kde.plasma.desktop-appletsrc"
+        "kitty.conf:.config/kitty/kitty.conf"
+        "config.jsonc:.config/fastfetch/config.jsonc"
+        "arch.txt:.config/fastfetch/arch.txt"
+        "colors.css:.config/gtk-4.0/colors.css"
+        "shell-override:.local/share/plasma/shells/org.kde.plasma.desktop"
+    )
+    # Paths the first release unconditionally backed up before overwriting.
+    # If absent from the legacy backup but present now, v1 created them.
+    local -a legacy_uncond_backed_up=(
+        "kdeglobals:.config/kdeglobals"
+        "kwinrc:.config/kwinrc"
+        "plasmashellrc:.config/plasmashellrc"
+        "kscreenlockerrc:.config/kscreenlockerrc"
+        "plasmanotifyrc:.config/plasmanotifyrc"
+        "dolphinrc:.config/dolphinrc"
+        "plasma-org.kde.plasma.desktop-appletsrc:.config/plasma-org.kde.plasma.desktop-appletsrc"
+        "shell-override:.local/share/plasma/shells/org.kde.plasma.desktop"
+    )
+    local -a legacy_twilight_paths=(
+        ".local/share/color-schemes/ObsidianGlass.colors"
+        ".local/share/plasma/desktoptheme/ObsidianGlass"
+        ".local/share/aurorae/themes/NexusTwilight"
+        ".config/panel-colorizer/presets/ObsidianGlassTopBar"
+        "Pictures/Wallpapers/twilight-alpine-wallpaper.png"
+        ".local/share/nexus-spotlight"
+        ".config/systemd/user/nexus-spotlight.service"
+        ".local/share/dbus-1/services/org.kde.krunner.service"
+        ".local/share/applications/nexus-spotlight.desktop"
+        ".local/bin/twilight-wallpaper.sh"
+        ".config/systemd/user/twilight-wallpaper.service"
+        ".config/systemd/user/twilight-wallpaper.timer"
+    )
+    local wp wp_name p name
+    for wp in "$REPO_DIR/wallpapers/dynamic/"*.png; do
+        [ -e "$wp" ] || continue
+        wp_name="$(basename "$wp")"
+        legacy_twilight_paths+=("Pictures/Wallpapers/dynamic/$wp_name")
+    done
+    for p in "$REPO_DIR/plasmoids/"*; do
+        [ -d "$p" ] || continue
+        name="$(basename "$p")"
+        legacy_twilight_paths+=(".local/share/plasma/plasmoids/$name")
+    done
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        printf '[dry-run] convert legacy backup %s to manifest v2\n' "$BACKUP_DIR"
+    else
+        printf 'Converting legacy backup to manifest v2: %s\n' "$BACKUP_DIR"
+        mkdir -p "$BACKUP_DIR/files"
+        : > "$BACKED_UP_LIST"
+        : > "$CREATED_LIST"
+    fi
+
+    local entry legacy_name rel src
+    for entry in "${legacy_map[@]}"; do
+        legacy_name="${entry%%:*}"
+        rel="${entry#*:}"
+        src="$BACKUP_DIR/$legacy_name"
+        if [ -e "$src" ] || [ -L "$src" ]; then
+            if [ "$DRY_RUN" -eq 1 ]; then
+                DRY_LEGACY_RECORDED["$rel"]=1
+                printf '[dry-run] migrate legacy backup %s -> %s/files/%s\n' "$src" "$BACKUP_DIR" "$rel"
+            else
+                rm -rf "${BACKUP_DIR:?}/files/$rel"
+                mkdir -p "$BACKUP_DIR/files/$(dirname "$rel")"
+                cp -a "$src" "$BACKUP_DIR/files/$rel"
+                printf '%s\n' "$rel" >> "$BACKED_UP_LIST"
+            fi
+        fi
+    done
+
+    for entry in "${legacy_uncond_backed_up[@]}"; do
+        legacy_name="${entry%%:*}"
+        rel="${entry#*:}"
+        if [ ! -e "$BACKUP_DIR/$legacy_name" ] && [ ! -L "$BACKUP_DIR/$legacy_name" ]; then
+            record_legacy_created "$rel"
+        fi
+    done
+
+    for rel in "${legacy_twilight_paths[@]}"; do
+        record_legacy_created "$rel"
+    done
+
+    local -a check_unbacked=("plasmarc:.config/plasmarc")
+    if [ "$WITH_CONFIGS" -eq 1 ]; then
+        check_unbacked+=(
+            "kitty.conf:.config/kitty/kitty.conf"
+            "config.jsonc:.config/fastfetch/config.jsonc"
+            "arch.txt:.config/fastfetch/arch.txt"
+            "colors.css:.config/gtk-4.0/colors.css"
+        )
+    fi
+    local -a unbacked_notes=()
+    for entry in "${check_unbacked[@]}"; do
+        legacy_name="${entry%%:*}"
+        rel="${entry#*:}"
+        if [ ! -e "$BACKUP_DIR/$legacy_name" ] && [ ! -L "$BACKUP_DIR/$legacy_name" ] && { [ -e "$HOME/$rel" ] || [ -L "$HOME/$rel" ]; }; then
+            unbacked_notes+=("$rel")
+        fi
+    done
+    if [ "${#unbacked_notes[@]}" -gt 0 ]; then
+        printf 'Note: legacy backup had no original copy of: %s\n' "${unbacked_notes[*]}"
+        printf '      Current files will be kept as the backup baseline rather than deleted on uninstall.\n'
+    fi
+
+    if [ "$DRY_RUN" -eq 0 ]; then
+        # Write manifest.version last so an interrupted conversion can be retried cleanly
+        printf '2\n' > "$BACKUP_DIR/manifest.version"
+    fi
+}
 
 init_backup() {
     if [ "$REUSING_BACKUP" -eq 1 ]; then
@@ -179,6 +344,10 @@ init_backup() {
         fi
         return
     fi
+    if [ "$CONVERTING_LEGACY" -eq 1 ]; then
+        convert_legacy_backup
+        return
+    fi
     if [ "$DRY_RUN" -eq 1 ]; then
         printf '[dry-run] create backup dir %s and pointer %s\n' "$BACKUP_DIR" "$BACKUP_PTR"
         return
@@ -187,17 +356,6 @@ init_backup() {
     touch "$BACKED_UP_LIST" "$CREATED_LIST"
     printf '2\n' > "$BACKUP_DIR/manifest.version"
     printf '%s\n' "$BACKUP_DIR" > "$BACKUP_PTR"
-}
-
-is_recorded() {
-    local rel="$1"
-    if [ -f "$BACKED_UP_LIST" ] && grep -Fxq "$rel" "$BACKED_UP_LIST"; then
-        return 0
-    fi
-    if [ -f "$CREATED_LIST" ] && grep -Fxq "$rel" "$CREATED_LIST"; then
-        return 0
-    fi
-    return 1
 }
 
 record_path() {
@@ -446,7 +604,9 @@ if [ "$WITH_CONFIGS" -eq 1 ]; then
 fi
 
 # 8. Apply Plasma theme, notifications, KWin, and lock screen config
-for cfg_rel in ".config/kdeglobals" ".config/plasmarc" ".config/kwinrc" ".config/plasmanotifyrc" ".config/kscreenlockerrc"; do
+for cfg_rel in ".config/kdeglobals" ".config/plasmarc" ".config/kwinrc" \
+    ".config/plasmanotifyrc" ".config/kscreenlockerrc" \
+    ".config/plasmashellrc" ".config/plasma-org.kde.plasma.desktop-appletsrc"; do
     record_path "$cfg_rel"
 done
 

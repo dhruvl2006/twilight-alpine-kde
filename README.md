@@ -1,6 +1,6 @@
 # Twilight Alpine KDE
 
-A calm, minimal, obsidian-and-lavender desktop environment for **KDE Plasma 6 (Wayland)** with a floating borderless frosted dock, frameless editorial desktop widgets, a custom flat `Alt+Space` Spotlight launcher, dynamic time-of-day wallpapers, and matching lock screen (with live Goodix/fprintd fingerprint unlock UI) and SDDM login theme.
+A calm, minimal, obsidian-and-lavender desktop environment for **KDE Plasma 6 (Wayland)** (tested on Plasma 6.8.4) with a floating borderless frosted dock, frameless editorial desktop widgets, a custom flat `Alt+Space` Spotlight launcher, dynamic time-of-day wallpapers, and matching lock screen (with live Goodix/fprintd fingerprint unlock UI) and SDDM login theme.
 
 ![Desktop](screenshots/desktop.png)
 
@@ -82,7 +82,7 @@ Useful flags:
 - `--no-dynamic-wallpaper` skip the 30-minute wallpaper timer
 - `--no-configs` skip `kitty`, `fastfetch`, `gtk-4.0`, and `dolphinrc` tweaks
 
-Backups are stored once in `~/.cache/twilight-alpine-backup-*` (including `kdeglobals`, `plasmarc`, `kwinrc`, `kscreenlockerrc`, `plasmanotifyrc`, `dolphinrc`, `kitty.conf`, `fastfetch/config.jsonc`, `fastfetch/arch.txt`, and `gtk-4.0/colors.css`). Reinstalling reuses the original pre-theme backup so already-themed files never replace it, and files that did not exist before install are tracked in `created.list`.
+Backups are stored once in `~/.cache/twilight-alpine-backup-*` (including `kdeglobals`, `plasmarc`, `kwinrc`, `plasmashellrc`, `plasma-org.kde.plasma.desktop-appletsrc`, `kscreenlockerrc`, `plasmanotifyrc`, `dolphinrc`, `kitty.conf`, `fastfetch/config.jsonc`, `fastfetch/arch.txt`, and `gtk-4.0/colors.css`). Reinstalling reuses the original pre-theme backup (and converts legacy first-release backups to the v2 manifest) so already-themed files never replace it, and files that did not exist before install are tracked in `created.list`.
 
 After installing:
 1. Enter Plasma **Edit Mode** to add `Twilight Launcher`, `Twilight Workspace`, `Twilight Top Bar`, and `Twilight Dock` to your panels, and place `Twilight Clock`, `Twilight Greeting`, `Twilight Focus`, `Twilight Media`, and `Twilight System` on your desktop.
@@ -101,7 +101,7 @@ Because `--with-lockscreen` copies the host Plasma shell directory locally, it c
 ./uninstall.sh
 ```
 
-Removes every path recorded in `created.list` (files/directories that did not exist before install), restores the original pre-theme backup, unmasks `plasma-krunner.service`, and removes `/etc/sddm.conf.d/99-twilight-alpine.conf` plus `/usr/share/sddm/themes/twilight-alpine` if installed with `--with-sddm` (leaving `kde_settings.conf` untouched).
+Removes every path recorded in `created.list` (files/directories that did not exist before install), restores the original pre-theme backup, unmasks `plasma-krunner.service`, and removes `/etc/sddm.conf.d/99-twilight-alpine.conf` plus `/usr/share/sddm/themes/twilight-alpine` if installed with `--with-sddm` (leaving `kde_settings.conf` untouched). Because those config files are restored wholesale from the pre-theme backup, uninstalling also reverts any later edits made to them after installing (including panel, widget, and wallpaper changes in `plasmashellrc` and `plasma-org.kde.plasma.desktop-appletsrc`).
 
 ## Local Development
 

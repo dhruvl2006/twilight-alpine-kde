@@ -50,7 +50,7 @@ if [ -n "$BACKUP_DIR" ] && [ -f "$BACKUP_DIR/manifest.version" ]; then
             if ! is_safe_rel "$rel"; then
                 continue
             fi
-            rm -rf "$HOME/$rel"
+            rm -rf "${HOME:?}/$rel"
         done < "$BACKUP_DIR/created.list"
     fi
 
@@ -62,7 +62,7 @@ if [ -n "$BACKUP_DIR" ] && [ -f "$BACKUP_DIR/manifest.version" ]; then
                 continue
             fi
             if [ -e "$BACKUP_DIR/files/$rel" ] || [ -L "$BACKUP_DIR/files/$rel" ]; then
-                rm -rf "$HOME/$rel"
+                rm -rf "${HOME:?}/$rel"
                 mkdir -p "$HOME/$(dirname "$rel")"
                 cp -a "$BACKUP_DIR/files/$rel" "$HOME/$rel"
             fi
