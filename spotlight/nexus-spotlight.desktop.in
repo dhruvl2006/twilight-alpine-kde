@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Twilight Spotlight
+Comment=Minimal flat Alt+Space command palette
+Exec=qdbus6 org.twilight.Spotlight /Spotlight toggle
+Icon=preferences-system-search
+Type=Application
+NoDisplay=true
+StartupNotify=false
+X-KDE-GlobalAccel-CommandShortcut=true
+X-KDE-Shortcuts=Alt+Space

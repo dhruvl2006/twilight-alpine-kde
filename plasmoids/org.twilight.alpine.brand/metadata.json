@@ -1,0 +1,22 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "Application Launchers",
+        "Description": "Twilight Launcher",
+        "EnabledByDefault": true,
+        "Icon": "start-here-kde-symbolic",
+        "Id": "org.twilight.alpine.brand",
+        "License": "MIT",
+        "Name": "Twilight Launcher",
+        "Version": "4.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-Provides": [
+        "org.kde.plasma.launchermenu"
+    ]
+}

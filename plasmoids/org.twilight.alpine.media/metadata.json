@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "Multimedia",
+        "Description": "Twilight Media",
+        "EnabledByDefault": true,
+        "Icon": "media-playback-start",
+        "Id": "org.twilight.alpine.media",
+        "License": "MIT",
+        "Name": "Twilight Media",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

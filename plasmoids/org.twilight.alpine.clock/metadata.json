@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "Date and Time",
+        "Description": "Twilight Clock",
+        "EnabledByDefault": true,
+        "Icon": "preferences-system-time",
+        "Id": "org.twilight.alpine.clock",
+        "License": "MIT",
+        "Name": "Twilight Clock",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

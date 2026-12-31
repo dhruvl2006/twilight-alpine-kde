@@ -1,0 +1,7 @@
+[Unit]
+Description=Update Twilight Alpine dynamic wallpaper by time of day
+After=plasma-plasmashell.service
+
+[Service]
+Type=oneshot
+ExecStart=__HOME__/.local/bin/twilight-wallpaper.sh

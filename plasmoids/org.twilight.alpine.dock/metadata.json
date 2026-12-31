@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "Windows and Tasks",
+        "Description": "Twilight Dock",
+        "EnabledByDefault": true,
+        "Icon": "preferences-system-windows",
+        "Id": "org.twilight.alpine.dock",
+        "License": "MIT",
+        "Name": "Twilight Dock",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

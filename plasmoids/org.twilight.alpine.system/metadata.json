@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Twilight System",
+        "EnabledByDefault": true,
+        "Icon": "utilities-system-monitor",
+        "Id": "org.twilight.alpine.system",
+        "License": "MIT",
+        "Name": "Twilight System",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

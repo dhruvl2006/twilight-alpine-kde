@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Twilight Workspace",
+        "EnabledByDefault": true,
+        "Icon": "utilities-system-monitor",
+        "Id": "org.twilight.alpine.workspace",
+        "License": "MIT",
+        "Name": "Twilight Workspace",
+        "Version": "3.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "Utilities",
+        "Description": "Twilight Focus",
+        "EnabledByDefault": true,
+        "Icon": "view-task",
+        "Id": "org.twilight.alpine.focus",
+        "License": "MIT",
+        "Name": "Twilight Focus",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Twilight Greeting",
+        "EnabledByDefault": true,
+        "Icon": "utilities-system-monitor",
+        "Id": "org.twilight.alpine.hero",
+        "License": "MIT",
+        "Name": "Twilight Greeting",
+        "Version": "4.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

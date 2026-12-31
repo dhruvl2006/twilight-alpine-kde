@@ -1,0 +1,13 @@
+[Unit]
+Description=Twilight Spotlight Command Palette
+PartOf=graphical-session.target
+After=graphical-session.target plasma-kwin_wayland.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 __HOME__/.local/share/nexus-spotlight/spotlight.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

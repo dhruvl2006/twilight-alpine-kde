@@ -1,0 +1,98 @@
+{
+    "globalSettings": {
+        "panel": {
+            "normal": {
+                "enabled": true,
+                "blurBehind": true,
+                "backgroundColor": {
+                    "enabled": true,
+                    "alpha": 0.84,
+                    "custom": "#0C0B16",
+                    "sourceType": 0
+                },
+                "radius": {
+                    "enabled": true,
+                    "corner": {
+                        "topLeft": 0,
+                        "topRight": 0,
+                        "bottomRight": 0,
+                        "bottomLeft": 0
+                    }
+                },
+                "margin": {
+                    "enabled": true,
+                    "side": {
+                        "right": 0,
+                        "left": 0,
+                        "top": 0,
+                        "bottom": 0
+                    }
+                },
+                "padding": {
+                    "enabled": true,
+                    "side": {
+                        "right": 8,
+                        "left": 6,
+                        "top": 0,
+                        "bottom": 0
+                    }
+                },
+                "border": {
+                    "enabled": true,
+                    "customSides": true,
+                    "custom": {
+                        "widths": {
+                            "left": 0,
+                            "bottom": 1,
+                            "right": 0,
+                            "top": 0
+                        }
+                    },
+                    "width": 1,
+                    "color": {
+                        "enabled": true,
+                        "alpha": 0.22,
+                        "custom": "#B982FF",
+                        "sourceType": 0
+                    }
+                },
+                "shadow": {
+                    "background": {
+                        "enabled": true,
+                        "color": {
+                            "enabled": true,
+                            "alpha": 0.45,
+                            "custom": "#000000",
+                            "sourceType": 0
+                        },
+                        "size": 10,
+                        "xOffset": 0,
+                        "yOffset": 2
+                    }
+                }
+            }
+        },
+        "widgets": {
+            "normal": {
+                "enabled": false
+            },
+            "hovered": {
+                "enabled": false
+            }
+        },
+        "trayWidgets": {
+            "normal": {
+                "enabled": false
+            }
+        },
+        "nativePanel": {
+            "background": {
+                "enabled": true,
+                "opacity": 0,
+                "shadow": false
+            },
+            "floatingDialogs": true,
+            "floatingDialogsAllowOverride": true
+        }
+    }
+}

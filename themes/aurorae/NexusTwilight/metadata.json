@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Twilight Alpine"
+            }
+        ],
+        "Description": "Deep twilight indigo titlebar with lavender-lilac window dots",
+        "Id": "NexusTwilight",
+        "License": "GPL-3.0",
+        "Name": "Nexus Twilight",
+        "Version": "1.0.0"
+    }
+}
