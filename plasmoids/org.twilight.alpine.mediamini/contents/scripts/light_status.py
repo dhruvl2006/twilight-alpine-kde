@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-import glob, json, os, subprocess, time, urllib.request
+import glob, json, os, subprocess, sys, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from weather_config import load_coordinates
 
 bat = 100
 bat_status = "Full"
@@ -27,8 +30,9 @@ if os.path.exists(cache_file):
         pass
 if need_fetch:
     try:
+        lat, lon = load_coordinates()
         url = (
-            "https://api.open-meteo.com/v1/forecast?latitude=0.0&longitude=0.0"
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
             "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code"
             "&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=5&timezone=auto"
         )

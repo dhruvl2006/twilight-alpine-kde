@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.extras as PlasmaExtras
 import org.kde.taskmanager as TaskManager
 import org.kde.plasma.plasma5support as Plasma5Support
 
@@ -48,22 +49,71 @@ PlasmoidItem {
         activateDesktop(currentIndex + delta);
     }
 
+    function addDesktop() {
+        var total = desktopInfo.desktopIds.length;
+        if (total >= 10) return;
+        var nextNum = total + 1;
+        var name = "DESK " + nextNum;
+        kwinExec.connectSource("qdbus6 org.kde.KWin /VirtualDesktopManager createDesktop " + total + " \"" + name + "\"");
+    }
+
+    function removeLastDesktop() {
+        var ids = desktopInfo.desktopIds;
+        if (ids.length <= 1) return;
+        var lastId = ids[ids.length - 1];
+        kwinExec.connectSource("qdbus6 org.kde.KWin /VirtualDesktopManager removeDesktop \"" + lastId + "\"");
+    }
+
     fullRepresentation: Item {
-        Layout.minimumWidth: labelRow.implicitWidth + 18
-        Layout.preferredWidth: labelRow.implicitWidth + 24
+        id: wsRoot
+        Layout.minimumWidth: coreRow.implicitWidth + 128
+        Layout.preferredWidth: coreRow.implicitWidth + 136
         Layout.fillHeight: true
+
+        HoverHandler {
+            id: barHover
+        }
 
         MouseArea {
             anchors.fill: parent
-            acceptedButtons: Qt.NoButton
+            acceptedButtons: Qt.RightButton
             onWheel: function(wheel) {
                 if (wheel.angleDelta.y > 0) root.switchBy(-1);
                 else if (wheel.angleDelta.y < 0) root.switchBy(1);
             }
+            onClicked: function(m) {
+                if (m.button === Qt.RightButton) {
+                    wsMenu.openRelative();
+                }
+            }
+        }
+
+        PlasmaExtras.Menu {
+            id: wsMenu
+            visualParent: wsRoot
+            placement: PlasmaExtras.Menu.BottomPosedLeftAlignedPopup
+            PlasmaExtras.MenuItem {
+                text: "Add Workspace"
+                icon: "list-add"
+                enabled: desktopInfo.desktopIds.length < 10
+                onClicked: root.addDesktop()
+            }
+            PlasmaExtras.MenuItem {
+                text: "Remove Last Workspace"
+                icon: "list-remove"
+                enabled: desktopInfo.desktopIds.length > 1
+                onClicked: root.removeLastDesktop()
+            }
+            PlasmaExtras.MenuItem { separator: true }
+            PlasmaExtras.MenuItem {
+                text: "Open Overview"
+                icon: "view-grid"
+                onClicked: kwinExec.connectSource("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut Overview")
+            }
         }
 
         RowLayout {
-            id: labelRow
+            id: coreRow
             anchors.centerIn: parent
             spacing: 14
 
@@ -81,8 +131,12 @@ PlasmoidItem {
                     anchors.fill: parent
                     anchors.margins: -4
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: kwinExec.connectSource("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut Overview")
+                    onClicked: function(m) {
+                        if (m.button === Qt.RightButton) wsMenu.openRelative();
+                        else kwinExec.connectSource("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut Overview");
+                    }
                 }
             }
 
@@ -106,10 +160,72 @@ PlasmoidItem {
                             id: dotMa
                             anchors.fill: parent
                             hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.activateDesktop(index)
+                            onClicked: function(m) {
+                                if (m.button === Qt.RightButton) wsMenu.openRelative();
+                                else root.activateDesktop(index);
+                            }
                         }
                     }
+                }
+            }
+        }
+
+        // Minimal borderless - / + pager controls anchored outside coreRow so label stays centered
+        Row {
+            anchors.left: coreRow.right
+            anchors.leftMargin: 12
+            anchors.verticalCenter: coreRow.verticalCenter
+            spacing: 4
+            opacity: barHover.hovered ? 1.0 : 0.0
+            Behavior on opacity { NumberAnimation { duration: 150 } }
+
+            PlasmaCore.ToolTipArea {
+                width: 20; height: 22
+                mainText: "Remove workspace"
+                location: PlasmaCore.Types.TopEdge
+                active: barHover.hovered && desktopInfo.desktopIds.length > 1
+                Text {
+                    anchors.centerIn: parent
+                    text: "−"
+                    color: desktopInfo.desktopIds.length <= 1 ? Qt.rgba(0.75, 0.72, 0.88, 0.25) : (rmMa.containsMouse ? "#F48C7A" : "#C8C2DF")
+                    font.family: "Adwaita Sans"
+                    font.pixelSize: 16
+                    font.weight: Font.Normal
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                }
+                MouseArea {
+                    id: rmMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: barHover.hovered && desktopInfo.desktopIds.length > 1
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.removeLastDesktop()
+                }
+            }
+
+            PlasmaCore.ToolTipArea {
+                width: 20; height: 22
+                mainText: "Add workspace"
+                location: PlasmaCore.Types.TopEdge
+                active: barHover.hovered && desktopInfo.desktopIds.length < 10
+                Text {
+                    anchors.centerIn: parent
+                    text: "+"
+                    color: desktopInfo.desktopIds.length >= 10 ? Qt.rgba(0.75, 0.72, 0.88, 0.25) : (addMa.containsMouse ? "#CFA0FF" : "#C8C2DF")
+                    font.family: "Adwaita Sans"
+                    font.pixelSize: 16
+                    font.weight: Font.Normal
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                }
+                MouseArea {
+                    id: addMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: barHover.hovered && desktopInfo.desktopIds.length < 10
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.addDesktop()
                 }
             }
         }

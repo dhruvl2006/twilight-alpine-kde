@@ -55,6 +55,8 @@ for d in dirs:
                 "icon": icon,
                 "cat": map_category(cats),
                 "cmd": clean_exec,
+                "desktop": os.path.basename(p),
+                "path": p,
             })
         except Exception:
             continue

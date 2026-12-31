@@ -588,6 +588,27 @@ def main():
     fdo_host = QObject()
     fdo_adaptor = FreedesktopAppAdaptor(fdo_host, win)
     bus.registerObject("/org/kde/krunner", fdo_host, QDBusConnection.RegisterOption.ExportAdaptors)
+
+    def ensure_alt_space():
+        # Guard against KDE Plasma 6.8 boot race leaving Alt+Space (0x8000020) unbound
+        try:
+            out = subprocess.check_output(
+                ["gdbus", "call", "--session", "--dest", "org.kde.kglobalaccel",
+                 "--object-path", "/kglobalaccel", "--method", "org.kde.KGlobalAccel.action", "134217760"],
+                text=True, stderr=subprocess.DEVNULL, timeout=2.0,
+            ).strip()
+            if "@as []" in out:
+                subprocess.run(
+                    ["gdbus", "call", "--session", "--dest", "org.kde.kglobalaccel",
+                     "--object-path", "/kglobalaccel", "--method", "org.kde.KGlobalAccel.setForeignShortcut",
+                     "['nexus-spotlight.desktop', '_launch', 'Twilight Spotlight', 'Twilight Spotlight']", "[134217760]"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.0,
+                )
+        except Exception:
+            pass
+
+    from PyQt6.QtCore import QTimer
+    QTimer.singleShot(1500, ensure_alt_space)
     sys.exit(app.exec())
 
 

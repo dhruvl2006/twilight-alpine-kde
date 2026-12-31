@@ -28,7 +28,7 @@ A calm, minimal, obsidian-and-lavender desktop environment for **KDE Plasma 6 (W
 
 ## Features
 
-- **Minimal Top Bar** (`org.twilight.alpine.brand`, `workspace`, `mediamini`): Borderless hover/active underline indicators, custom Applications launcher (`Meta` / `Alt+F1`) with floating freeform icons, desktop switcher (`01 · Core`), unified right bar (media trio, weather, Wi-Fi, volume, battery with **Block Sleep & Lock** toggle, KDE Connect, notifications, clipboard with live image/URL previews, clock).
+- **Minimal Top Bar** (`org.twilight.alpine.brand`, `workspace`, `mediamini`): Borderless hover/active underline indicators, custom Applications launcher (`Meta` / `Alt+F1`) with floating freeform icons, optically centered desktop pager (`01 · Core`) with hover-fade `−` / `+` and right-click add/remove workspace controls, unified right bar (media trio, weather, Wi-Fi, volume, battery with **Block Sleep & Lock** toggle, KDE Connect, notifications, clipboard with live image/URL previews, clock).
 - **Borderless Frosted Dock** (`org.twilight.alpine.dock`): Smooth vsync-locked magnification, pre-rasterized GPU scaling, Trash slot, active indicator dots, and native KWin blur mask clipped tightly to the rounded pill via `panelcolorizer`.
 - **Frameless Twilight Desktop Widgets** (`hero`, `clock`, `focus`, `media`, `system`): `140px` / `128px` `Noto Serif Display` Light clock, time-of-day greeting with clickable subtitle, persistent focus list, seekable MPRIS strip, and hairline CPU/RAM/SSD monitors.
 - **Custom Flat Spotlight** (`Alt+Space` + desktop typing via `org.kde.krunner`): Lightweight Python + PyQt6/QML command palette with zero gradients and instant fuzzy ranking.
@@ -67,20 +67,33 @@ papirus-folders -C cat-mocha-mauve --theme Papirus-Dark
 git clone https://github.com/dhruvl2006/twilight-alpine-kde.git
 cd twilight-alpine-kde
 chmod +x install.sh uninstall.sh
+./install.sh --dry-run   # preview every change without modifying files
 ./install.sh
 ```
 
+Before modifying anything, `install.sh` checks required commands and Python modules (`python3`, `kwriteconfig6`, `qdbus6`, `playerctl`, plus `gdbus` and `PyQt6` for Spotlight, and `sudo` for `--with-sddm`) and exits with a list of anything missing.
+
 Useful flags:
 - `--yes` skip confirmation prompt
-- `--with-sddm` copy and activate the matching SDDM login theme (requires `sudo`)
+- `--dry-run` print planned actions without creating backups or changing files
+- `--with-lockscreen` opt in to the custom Plasma lock screen override (copies `/usr/share/plasma/shells/org.kde.plasma.desktop` into `~/.local/share/plasma/shells/org.kde.plasma.desktop` and records the Plasma version in `.twilight-plasma-version`)
+- `--with-sddm` copy the SDDM theme to `/usr/share/sddm/themes/twilight-alpine` and write `/etc/sddm.conf.d/99-twilight-alpine.conf` (creates `/etc/sddm.conf.d` if needed, leaves `kde_settings.conf` untouched, requires `sudo`)
 - `--no-spotlight` keep stock KDE KRunner
 - `--no-dynamic-wallpaper` skip the 30-minute wallpaper timer
 - `--no-configs` skip `kitty`, `fastfetch`, `gtk-4.0`, and `dolphinrc` tweaks
 
+Backups are stored once in `~/.cache/twilight-alpine-backup-*` (including `kdeglobals`, `plasmarc`, `kwinrc`, `kscreenlockerrc`, `plasmanotifyrc`, `dolphinrc`, `kitty.conf`, `fastfetch/config.jsonc`, `fastfetch/arch.txt`, and `gtk-4.0/colors.css`). Reinstalling reuses the original pre-theme backup so already-themed files never replace it, and files that did not exist before install are tracked in `created.list`.
+
 After installing:
 1. Enter Plasma **Edit Mode** to add `Twilight Launcher`, `Twilight Workspace`, `Twilight Top Bar`, and `Twilight Dock` to your panels, and place `Twilight Clock`, `Twilight Greeting`, `Twilight Focus`, `Twilight Media`, and `Twilight System` on your desktop.
 2. In `Panel Colorizer`, select the `ObsidianGlassTopBar` preset on the top panel (`thickness=48`, `margin.bottom=0`).
-3. Set your weather coordinates in `~/.local/share/plasma/plasmoids/org.twilight.alpine.mediamini/contents/scripts/status.py` and `light_status.py` (`latitude=...&longitude=...`).
+3. Set your weather coordinates in `~/.config/twilight-alpine/weather.json` (`latitude` and `longitude`). All weather scripts (`status.py`, `light_status.py`, and `weather.py`) read this file, and reinstalls keep it unchanged.
+
+### Lock Screen Upgrades & Removal
+
+Because `--with-lockscreen` copies the host Plasma shell directory locally, it can go stale after a KDE Plasma upgrade:
+- **Refresh after an upgrade:** `./install.sh --with-lockscreen` (warns when `.twilight-plasma-version` differs from the installed `plasmashell --version` and copies the updated host shell).
+- **Remove only the lock screen override:** `rm -rf ~/.local/share/plasma/shells/org.kde.plasma.desktop` (reverts to the system lock screen immediately on next lock).
 
 ## Uninstall
 
@@ -88,7 +101,11 @@ After installing:
 ./uninstall.sh
 ```
 
-Restores your backed-up `~/.config/` files, removes local plasmoid/shell overrides, and unmasks `plasma-krunner.service`.
+Removes every path recorded in `created.list` (files/directories that did not exist before install), restores the original pre-theme backup, unmasks `plasma-krunner.service`, and removes `/etc/sddm.conf.d/99-twilight-alpine.conf` plus `/usr/share/sddm/themes/twilight-alpine` if installed with `--with-sddm` (leaving `kde_settings.conf` untouched).
+
+## Local Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) to edit directly inside this repo and deploy live with `./scripts/sync-to-live.sh` while keeping personal overrides outside git.
 
 ## License & Credits
 

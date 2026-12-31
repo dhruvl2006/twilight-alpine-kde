@@ -5,6 +5,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.taskmanager as TaskManager
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.extras as PlasmaExtras
 import org.kde.plasma.plasma5support as Plasma5Support
 
 PlasmoidItem {
@@ -41,13 +42,217 @@ PlasmoidItem {
         return num + " · " + pretty;
     }
 
-    readonly property var pinnedApps: [
+    readonly property var defaultPinnedApps: [
         {"name": "VS Code", "icon": "vscode", "cmd": "code"},
         {"name": "Kitty", "icon": "kitty", "cmd": "kitty"},
         {"name": "Brave", "icon": "brave-desktop", "cmd": "brave"},
         {"name": "Dolphin", "icon": "org.kde.dolphin", "cmd": "dolphin"},
         {"name": "System Monitor", "icon": "utilities-system-monitor", "cmd": "plasma-systemmonitor"}
     ]
+
+    property var pinnedApps: defaultPinnedApps
+    property var dockPins: []
+    property var ctxApp: null
+    property bool ctxIsPinned: false
+    property string ctxDockUrl: ""
+    property bool ctxInDock: false
+
+    function resolveDockUrl(appObj) {
+        if (!appObj) return "";
+        if (appObj.desktop) return "applications:" + appObj.desktop;
+        for (var i = 0; i < root.allApps.length; i++) {
+            var a = root.allApps[i];
+            if (a.desktop && (a.name === appObj.name || (a.cmd && appObj.cmd && a.cmd === appObj.cmd))) {
+                return "applications:" + a.desktop;
+            }
+        }
+        return "";
+    }
+
+    function dockAliasFor(urlStr) {
+        if (urlStr === "applications:org.kde.dolphin.desktop") return "preferred://filemanager";
+        return "";
+    }
+
+    function isUrlInDock(urlStr) {
+        if (!urlStr) return false;
+        var alias = root.dockAliasFor(urlStr);
+        for (var i = 0; i < root.dockPins.length; i++) {
+            var cur = String(root.dockPins[i]);
+            if (cur === urlStr || (alias && cur === alias)) return true;
+        }
+        return false;
+    }
+
+    function toggleDockPin(urlStr) {
+        if (!urlStr) return;
+        var alias = root.dockAliasFor(urlStr);
+        var next = [];
+        var removed = false;
+        for (var i = 0; i < root.dockPins.length; i++) {
+            var cur = String(root.dockPins[i]);
+            if (cur === urlStr || (alias && cur === alias)) {
+                removed = true;
+            } else {
+                next.push(cur);
+            }
+        }
+        if (!removed) next.push(urlStr);
+        root.dockPins = next;
+        root.ctxInDock = !removed;
+        var payload = JSON.stringify(next).replace(/'/g, "'\\''");
+        var rev = String(Date.now());
+        var notifyJs = "var ps = panels(); for (var i = 0; i < ps.length; i++) { var ws = ps[i].widgets(); for (var j = 0; j < ws.length; j++) { if (ws[j].type.slice(-5) === '.dock') { ws[j].currentConfigGroup = ['General']; ws[j].writeConfig('pinsRev', '" + rev + "'); } } }";
+        launchExec.connectSource(
+            "mkdir -p \"$HOME/.local/share\" && printf '%s' '" + payload + "' > \"$HOME/.local/share/twilight-dock-pins.json\" && qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript \"" + notifyJs + "\" >/dev/null 2>&1 || true"
+        );
+    }
+
+    function reloadDockPins() {
+        dockPinsLoader.connectSource("cat \"$HOME/.local/share/twilight-dock-pins.json\" 2>/dev/null || true");
+    }
+
+    function isAppPinned(appObj) {
+        if (!appObj) return false;
+        for (var i = 0; i < root.pinnedApps.length; i++) {
+            var p = root.pinnedApps[i];
+            if (p.name === appObj.name || (p.cmd && appObj.cmd && p.cmd === appObj.cmd)) return true;
+        }
+        return false;
+    }
+
+    function savePins() {
+        var payload = JSON.stringify(root.pinnedApps).replace(/'/g, "'\\''");
+        launchExec.connectSource("mkdir -p \"$HOME/.local/share\" && printf '%s' '" + payload + "' > \"$HOME/.local/share/twilight-launcher-pins.json\"");
+    }
+
+    function togglePin(appObj) {
+        if (!appObj) return;
+        var next = [];
+        var removed = false;
+        for (var i = 0; i < root.pinnedApps.length; i++) {
+            var p = root.pinnedApps[i];
+            if (p.name === appObj.name || (p.cmd && appObj.cmd && p.cmd === appObj.cmd)) {
+                removed = true;
+            } else {
+                next.push(p);
+            }
+        }
+        if (!removed) {
+            next.push({
+                "name": appObj.name,
+                "icon": appObj.icon,
+                "cmd": appObj.cmd,
+                "desktop": appObj.desktop || "",
+                "path": appObj.path || ""
+            });
+        }
+        root.pinnedApps = next;
+        root.savePins();
+    }
+
+    function openAppMenu(appObj, anchorItem) {
+        root.ctxApp = appObj;
+        root.ctxIsPinned = root.isAppPinned(appObj);
+        root.ctxDockUrl = root.resolveDockUrl(appObj);
+        root.ctxInDock = root.isUrlInDock(root.ctxDockUrl);
+        launcherMenu.visualParent = anchorItem;
+        launcherMenu.openRelative();
+    }
+
+    Plasma5Support.DataSource {
+        id: dockPinsLoader
+        engine: "executable"
+        onNewData: function(src, data) {
+            if (data && data.stdout) {
+                var raw = data.stdout.trim();
+                if (raw.length > 1) {
+                    try {
+                        var parsed = JSON.parse(raw);
+                        if (Array.isArray(parsed)) root.dockPins = parsed;
+                    } catch (e) {}
+                }
+            }
+            disconnectSource(src);
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: pinsLoader
+        engine: "executable"
+        onNewData: function(src, data) {
+            if (data && data.stdout) {
+                var raw = data.stdout.trim();
+                if (raw.length > 1) {
+                    try {
+                        var parsed = JSON.parse(raw);
+                        if (Array.isArray(parsed)) root.pinnedApps = parsed;
+                    } catch (e) {}
+                }
+            }
+            disconnectSource(src);
+        }
+    }
+
+    Component.onCompleted: {
+        pinsLoader.connectSource("cat \"$HOME/.local/share/twilight-launcher-pins.json\" 2>/dev/null || true");
+        root.reloadDockPins();
+    }
+
+    PlasmaExtras.Menu {
+        id: launcherMenu
+        placement: PlasmaExtras.Menu.BottomPosedLeftAlignedPopup
+
+        PlasmaExtras.MenuItem {
+            text: root.ctxApp ? ("Launch " + root.ctxApp.name) : "Launch"
+            icon: "system-run"
+            onClicked: {
+                if (root.ctxApp && root.ctxApp.cmd) root.launchApp(root.ctxApp.cmd);
+            }
+        }
+
+        PlasmaExtras.MenuItem { separator: true }
+
+        PlasmaExtras.MenuItem {
+            text: root.ctxIsPinned ? "Unpin from Launcher" : "Pin to Launcher"
+            icon: root.ctxIsPinned ? "window-unpin" : "window-pin"
+            onClicked: {
+                if (root.ctxApp) root.togglePin(root.ctxApp);
+            }
+        }
+
+        PlasmaExtras.MenuItem {
+            text: root.ctxInDock ? "Remove from Dock" : "Add to Dock"
+            icon: root.ctxInDock ? "list-remove" : "list-add"
+            visible: root.ctxDockUrl !== ""
+            onClicked: {
+                if (root.ctxDockUrl) root.toggleDockPin(root.ctxDockUrl);
+            }
+        }
+
+        PlasmaExtras.MenuItem {
+            text: "Copy Command"
+            icon: "edit-copy"
+            enabled: !!(root.ctxApp && root.ctxApp.cmd)
+            onClicked: {
+                if (!root.ctxApp || !root.ctxApp.cmd) return;
+                var safe = String(root.ctxApp.cmd).replace(/'/g, "'\\''");
+                launchExec.connectSource("printf '%s' '" + safe + "' | wl-copy");
+            }
+        }
+
+        PlasmaExtras.MenuItem {
+            text: "Show Desktop File"
+            icon: "document-open-folder"
+            visible: !!(root.ctxApp && root.ctxApp.path)
+            onClicked: {
+                if (!root.ctxApp || !root.ctxApp.path) return;
+                var safe = String(root.ctxApp.path).replace(/'/g, "'\\''");
+                root.expanded = false;
+                launchExec.connectSource("nohup dolphin --select '" + safe + "' >/dev/null 2>&1 &");
+            }
+        }
+    }
 
     readonly property var categories: [
         {"id": "All Apps", "icon": "cat-all.svg"},
@@ -113,6 +318,7 @@ PlasmoidItem {
         if (root.expanded) {
             root.searchQuery = "";
             root.selectedCategory = "All Apps";
+            root.reloadDockPins();
             if (root.allApps.length === 0) {
                 appListSrc.connectSource(root.listScript);
             } else {
@@ -368,7 +574,17 @@ PlasmoidItem {
                                     QQC2.ToolTip.text: modelData.name
                                     QQC2.ToolTip.delay: 250
 
-                                    MouseArea { id: pinMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.launchApp(modelData.cmd) }
+                                    MouseArea {
+                                        id: pinMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: function(m) {
+                                            if (m.button === Qt.RightButton) root.openAppMenu(modelData, parent);
+                                            else root.launchApp(modelData.cmd);
+                                        }
+                                    }
                                 }
                             }
 
@@ -435,8 +651,12 @@ PlasmoidItem {
                                     id: tileMa
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.launchApp(modelData.cmd)
+                                    onClicked: function(m) {
+                                        if (m.button === Qt.RightButton) root.openAppMenu(modelData, parent);
+                                        else root.launchApp(modelData.cmd);
+                                    }
                                 }
                             }
                         }
