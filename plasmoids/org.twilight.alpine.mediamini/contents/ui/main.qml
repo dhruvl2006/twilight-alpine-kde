@@ -191,7 +191,7 @@ PlasmoidItem {
         return "Off";
     }
 
-    // Active view: "control" | "weather" | "calendar" | "audio" | "wifi" | "bluetooth" | "nightlight" | "power" | "connect" | "notifications" | "clipboard"
+    // Active view: "control" | "weather" | "calendar" | "audio" | "wifi" | "bluetooth" | "devices" | "nightlight" | "power" | "connect" | "notifications" | "clipboard"
     property string activeTab: "control"
     property string audioSubTab: "devices"
     property string tempText: "24°C"
@@ -224,6 +224,30 @@ PlasmoidItem {
     property int batHealth: -1
     property int batCycles: -1
     property var connectDevices: []
+    property var storageDevices: []
+    property var portableDevices: []
+    property var usbDevices: []
+    property var devicesSummary: ({ "removable_count": 0, "mounted_removable": 0, "portable_count": 0, "external_usb_count": 0 })
+
+    readonly property bool hasExternalDevice: {
+        var s = root.devicesSummary || {};
+        return (Number(s.portable_count || 0) > 0) || (Number(s.removable_count || 0) > 0) || root.anyDeviceReachable || root.connectedBtDevices.length > 0;
+    }
+
+    readonly property string devicesTileSubtitle: {
+        var s = root.devicesSummary || {};
+        var pc = Number(s.portable_count || 0);
+        var rc = Number(s.removable_count || 0);
+        var uc = Number(s.external_usb_count || 0);
+        var parts = [];
+        if (pc > 0) parts.push(pc + (pc === 1 ? " phone" : " phones"));
+        if (rc > 0) parts.push(rc + (rc === 1 ? " drive" : " drives"));
+        if (parts.length > 0) return parts.join(", ");
+        if (root.anyDeviceReachable) return root.reachableConnectDevices[0].name;
+        if (uc > 0) return uc + (uc === 1 ? " USB device" : " USB devices");
+        if (root.connectedBtDevices.length > 0) return root.connectedBtDevices.length + " BT active";
+        return "Manage all";
+    }
 
     readonly property var reachableConnectDevices: {
         var out = [];
@@ -244,6 +268,7 @@ PlasmoidItem {
 
     readonly property string lightCmd: "python3 " + Qt.resolvedUrl("../scripts/light_status.py").toString().replace("file://", "")
     readonly property string fullCmd: "python3 " + Qt.resolvedUrl("../scripts/status.py").toString().replace("file://", "")
+    readonly property string devicesCmd: "python3 " + Qt.resolvedUrl("../scripts/devices.py").toString().replace("file://", "")
     readonly property string inhibitScript: "python3 " + Qt.resolvedUrl("../scripts/inhibit_toggle.py").toString().replace("file://", "")
     readonly property string iconBase: "file://" + Qt.resolvedUrl("../icons/").toString().replace("file://", "")
 
@@ -314,6 +339,7 @@ PlasmoidItem {
     onExpandedChanged: {
         if (root.expanded) {
             root.refreshClock();
+            devicesSrc.connectSource(root.devicesCmd);
         }
     }
 
@@ -325,6 +351,7 @@ PlasmoidItem {
             root.expanded = true;
             root.refreshClock();
             fullStatusSrc.connectSource(root.fullCmd);
+            devicesSrc.connectSource(root.devicesCmd);
         }
     }
 
@@ -456,6 +483,22 @@ PlasmoidItem {
                 if (d.bat_health !== undefined) root.batHealth = Number(d.bat_health);
                 if (d.bat_cycles !== undefined) root.batCycles = Number(d.bat_cycles);
                 root.connectDevices = d.devices || [];
+            } catch (e) {}
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: devicesSrc
+        engine: "executable"
+        onNewData: function(src, data) {
+            disconnectSource(src);
+            if (!data || !data.stdout) return;
+            try {
+                var d = JSON.parse(data.stdout.trim());
+                root.storageDevices = d.storage || [];
+                root.portableDevices = d.portable || [];
+                root.usbDevices = d.usb || [];
+                root.devicesSummary = d.summary || root.devicesSummary;
             } catch (e) {}
         }
     }
@@ -877,6 +920,7 @@ PlasmoidItem {
             if (root.activeTab === "audio") return 630;
             if (root.activeTab === "wifi") return 590;
             if (root.activeTab === "bluetooth") return 560;
+            if (root.activeTab === "devices") return 620;
             if (root.activeTab === "nightlight") return 590;
             if (root.activeTab === "notifications") return 590;
             if (root.activeTab === "clipboard") return 590;
@@ -1072,7 +1116,7 @@ PlasmoidItem {
 
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 1
-                                        Text { text: "Wi-Fi"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                        Text { text: "Wi-Fi"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                                         Text { text: root.wifiOn ? root.wifiSsid : "Off"; color: "#9A97B0"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
 
@@ -1115,7 +1159,7 @@ PlasmoidItem {
 
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 1
-                                        Text { text: "Bluetooth"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                        Text { text: "Bluetooth"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                                         Text { text: root.btTileSubtitle; color: "#9A97B0"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
 
@@ -1125,7 +1169,7 @@ PlasmoidItem {
                         }
                     }
 
-                    // Right card: KDE Connect when paired, otherwise Power Mode (vertically centered — no void!)
+                    // Right card: Unified Devices hub (phones, USB storage, Bluetooth, KDE Connect)
                     Rectangle {
                         Layout.preferredWidth: 124
                         Layout.fillHeight: true
@@ -1135,7 +1179,10 @@ PlasmoidItem {
 
                         MouseArea {
                             id: rightCardMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: root.activeTab = root.connectDevices.length > 0 ? "connect" : "power"
+                            onClicked: {
+                                root.activeTab = "devices";
+                                devicesSrc.connectSource(root.devicesCmd);
+                            }
                         }
 
                         ColumnLayout {
@@ -1146,11 +1193,10 @@ PlasmoidItem {
                             Rectangle {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 20
-                                color: (root.connectDevices.length > 0 ? root.anyDeviceReachable : (root.livePowerProfile === "performance"))
-                                    ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                                color: root.hasExternalDevice ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
                                 Image {
                                     anchors.centerIn: parent
-                                    source: root.iconBase + (root.connectDevices.length > 0 ? "cc-phone-big.svg" : (root.livePowerProfile === "power-saver" ? "cc-leaf.svg" : (root.livePowerProfile === "performance" ? "cc-rocket.svg" : "cc-gauge.svg")))
+                                    source: root.iconBase + (Number((root.devicesSummary || {}).portable_count || 0) > 0 || root.anyDeviceReachable ? "cc-phone-big.svg" : (Number((root.devicesSummary || {}).removable_count || 0) > 0 ? "cc-drive.svg" : "cc-usb.svg"))
                                     width: 18; height: 18; sourceSize.width: 18; sourceSize.height: 18; smooth: true
                                 }
                             }
@@ -1158,25 +1204,14 @@ PlasmoidItem {
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 1
                                 Text {
-                                    text: {
-                                        if (root.reachableConnectDevices.length > 0) return root.reachableConnectDevices[0].name;
-                                        if (root.connectDevices.length > 0) return "KDE Connect";
-                                        return "Power Mode";
-                                    }
+                                    text: "Devices"
                                     color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.DemiBold
                                     horizontalAlignment: Text.AlignHCenter
                                     elide: Text.ElideRight; Layout.fillWidth: true
                                 }
                                 Text {
-                                    text: {
-                                        if (root.reachableConnectDevices.length > 0) {
-                                            var k = root.reachableConnectDevices[0];
-                                            return k.battery >= 0 ? ("Connected, " + k.battery + "%") : "Connected";
-                                        }
-                                        if (root.connectDevices.length > 0) return "Offline";
-                                        return root.profileLabel(root.livePowerProfile);
-                                    }
-                                    color: (root.connectDevices.length > 0 && root.anyDeviceReachable) ? "#D2B8FF" : "#9A97B0"
+                                    text: root.devicesTileSubtitle
+                                    color: root.hasExternalDevice ? "#D2B8FF" : "#9A97B0"
                                     font.family: "Adwaita Sans"; font.pixelSize: 11
                                     horizontalAlignment: Text.AlignHCenter
                                     elide: Text.ElideRight; Layout.fillWidth: true
@@ -1376,6 +1411,21 @@ PlasmoidItem {
                 Layout.fillWidth: true; Layout.fillHeight: true
                 iconBase: root.iconBase
                 onBackRequested: root.activeTab = "control"
+                onOpenSettings: function(cmd) { root.expanded = false; root.run(cmd); }
+            }
+
+            // === SUB-VIEW: CONNECTED DEVICES (USB, Storage, Phones, Wireless) ===
+            DevicesView {
+                visible: root.activeTab === "devices"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                iconBase: root.iconBase
+                storageDevices: root.storageDevices
+                portableDevices: root.portableDevices
+                usbDevices: root.usbDevices
+                connectDevices: root.connectDevices
+                onBackRequested: root.activeTab = "control"
+                onRefreshRequested: devicesSrc.connectSource(root.devicesCmd)
+                onOpenSubView: function(tab) { root.activeTab = tab; }
                 onOpenSettings: function(cmd) { root.expanded = false; root.run(cmd); }
             }
 
@@ -1602,8 +1652,8 @@ PlasmoidItem {
                                     }
                                     ColumnLayout {
                                         Layout.fillWidth: true; spacing: 1
-                                        Text { text: modelData.title; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: root.livePowerProfile === modelData.id ? Font.DemiBold : Font.Medium }
-                                        Text { text: modelData.sub; color: "#9692AD"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
+                                        Text { text: modelData.title; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: root.livePowerProfile === modelData.id ? Font.DemiBold : Font.Medium; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: modelData.sub; color: "#9692AD"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                                     }
                                     Image { visible: root.livePowerProfile === modelData.id; source: root.iconBase + "cc-check.svg"; Layout.preferredWidth: 15; Layout.preferredHeight: 15; sourceSize.width: 15; sourceSize.height: 15; smooth: true }
                                 }
@@ -1628,8 +1678,8 @@ PlasmoidItem {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 1
-                            Text { text: "Keep awake"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Text { text: root.inhibitOn ? "Sleep and lid-close paused" : "Pause automatic sleep and lock"; color: "#9A97B0"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
+                            Text { text: "Keep awake"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { text: root.inhibitOn ? "Sleep and lid-close paused" : "Pause automatic sleep and lock"; color: "#9A97B0"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
                         Rectangle {
                             Layout.preferredWidth: 44; Layout.preferredHeight: 26; radius: 13

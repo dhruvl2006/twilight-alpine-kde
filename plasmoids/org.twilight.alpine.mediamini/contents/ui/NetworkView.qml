@@ -78,8 +78,8 @@ ColumnLayout {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 1
-                    Text { text: "Wi-Fi"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                    Text { text: nmEnabled.wirelessEnabled ? "On" : "Off"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
+                    Text { text: "Wi-Fi"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Text { text: nmEnabled.wirelessEnabled ? "On" : "Off"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                 }
             }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: nmHandler.enableWireless(!nmEnabled.wirelessEnabled) }
@@ -99,8 +99,8 @@ ColumnLayout {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 1
-                    Text { text: "Airplane"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                    Text { text: netView.airplaneActive ? "On" : "Off"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
+                    Text { text: "Airplane"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Text { text: netView.airplaneActive ? "On" : "Off"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                 }
             }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: nmHandler.enableAirplaneMode(!netView.airplaneActive) }

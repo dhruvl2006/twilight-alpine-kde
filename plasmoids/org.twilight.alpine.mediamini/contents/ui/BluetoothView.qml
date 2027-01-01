@@ -99,7 +99,7 @@ ColumnLayout {
             }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 1
-                Text { text: "Bluetooth radio"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.DemiBold }
+                Text { text: "Bluetooth radio"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
                 Text { text: btView.adapter ? (btView.btPowered ? (btView.adapter.name || "Powered on") : "Off") : "Unavailable"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
             }
             Rectangle {

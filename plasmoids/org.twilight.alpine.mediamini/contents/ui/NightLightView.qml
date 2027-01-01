@@ -87,8 +87,8 @@ ColumnLayout {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 1
-                            Text { text: "Night Light"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Text { text: nlView.nightOn ? "On" : "Off"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
+                            Text { text: "Night Light"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { text: nlView.nightOn ? "On" : "Off"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: nlView.nightToggled() }
