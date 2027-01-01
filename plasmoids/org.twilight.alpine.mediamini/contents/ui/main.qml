@@ -1,10 +1,17 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Effects
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as Plasma5Support
 import org.kde.plasma.private.clipboard as Clipboard
 import org.kde.notificationmanager as NotificationManager
+import org.kde.plasma.private.volume as PA
+import org.kde.bluezqt as BluezQt
+import org.kde.plasma.private.brightnesscontrolplugin as Brightness
+import org.kde.plasma.private.mpris as Mpris
+import org.kde.coreaddons as KCoreAddons
+import org.kde.plasma.private.batterymonitor as BatteryMonitor
 
 PlasmoidItem {
     id: root
@@ -25,8 +32,168 @@ PlasmoidItem {
         sortMode: NotificationManager.Notifications.SortByDate
     }
 
-    // Active view: "control" | "weather" | "calendar" | "power" | "connect" | "notifications" | "clipboard"
+    // Live native KDE Audio (PipeWire / PulseAudio), Bluetooth & Brightness backends
+    PA.GlobalConfig { id: paConfig }
+    PA.SinkModel { id: paSinkModel }
+    PA.SourceModel { id: paSourceModel }
+    PA.SinkInputModel { id: paSinkInputModel }
+    PA.SourceOutputModel { id: paSourceOutputModel }
+    PA.CardModel { id: paCardModel }
+
+    PA.PulseObjectFilterModel {
+        id: sinkFilter
+        sourceModel: paSinkModel
+        filterOutInactiveDevices: !root.showInactiveAudio
+        filterVirtualDevices: !root.showInactiveAudio
+    }
+
+    PA.PulseObjectFilterModel {
+        id: sourceFilter
+        sourceModel: paSourceModel
+        filterOutInactiveDevices: !root.showInactiveAudio
+        filterVirtualDevices: !root.showInactiveAudio
+        filters: [{
+            role: "PulseObject",
+            value: function(o) { return o ? (String(o.name || "").indexOf(".monitor") === -1) : false; }
+        }]
+    }
+
+    PA.PulseObjectFilterModel {
+        id: sinkInputFilter
+        sourceModel: paSinkInputModel
+        filters: [{
+            role: "PulseObject",
+            value: function(o) { return o ? !o.virtualStream : false; }
+        }]
+    }
+
+    PA.PulseObjectFilterModel {
+        id: sourceOutputFilter
+        sourceModel: paSourceOutputModel
+        filters: [{
+            role: "PulseObject",
+            value: function(o) { return o ? !o.virtualStream : false; }
+        }]
+    }
+
+    Brightness.ScreenBrightnessControl { id: screenBright }
+    Brightness.KeyboardBrightnessControl { id: kbdBright }
+    Mpris.Mpris2Model { id: mprisModel }
+    KCoreAddons.KUser { id: sysUser }
+    BatteryMonitor.PowerProfilesControl { id: ppControl }
+
+    readonly property string livePowerProfile: (ppControl.isPowerProfileDaemonInstalled && ppControl.activeProfile !== "")
+        ? String(ppControl.activeProfile) : root.powerProfile
+
+    function setPowerProfile(id) {
+        if (ppControl.isPowerProfileDaemonInstalled) {
+            ppControl.setProfile(id);
+        } else {
+            root.powerProfile = id;
+            root.run("powerprofilesctl set " + id);
+        }
+    }
+
+    readonly property var curPlayer: mprisModel.currentPlayer
+    readonly property bool mediaPlaying: curPlayer ? (curPlayer.playbackStatus === Mpris.PlaybackStatus.Playing) : (root.mediaStatus === "Playing")
+    readonly property string mediaTitleText: (curPlayer && curPlayer.track) ? String(curPlayer.track) : "Nothing playing"
+    readonly property string mediaSubtitleText: {
+        if (!curPlayer) return "No active media";
+        if (curPlayer.artist && curPlayer.artist !== "") return String(curPlayer.artist);
+        if (curPlayer.album && curPlayer.album !== "") return String(curPlayer.album);
+        return String(curPlayer.identity || "Media");
+    }
+    readonly property string mediaArtUrl: (curPlayer && curPlayer.artUrl) ? String(curPlayer.artUrl) : ""
+
+    readonly property string userDisplayName: {
+        var fn = String(sysUser.fullName || "").trim();
+        if (fn !== "") return fn;
+        var ln = String(sysUser.loginName || "").trim();
+        if (ln !== "") return ln.charAt(0).toUpperCase() + ln.slice(1);
+        return "User";
+    }
+    readonly property string userInitials: {
+        var parts = userDisplayName.trim().split(/\s+/);
+        if (parts.length >= 2) return String(parts[0].charAt(0) + parts[parts.length - 1].charAt(0)).toUpperCase();
+        return userDisplayName.charAt(0).toUpperCase() || "U";
+    }
+    readonly property string userSubtitle: {
+        if (root.batStatus === "Charging") return "Charging, " + root.batPct + "%" + (root.batTime !== "" ? (" (" + root.batTime + ")") : "");
+        if (root.batTime !== "") return root.batPct + "%, " + root.batTime + " left";
+        return root.batPct + "%, " + root.profileLabel(root.livePowerProfile);
+    }
+    readonly property string activeOutputIcon: {
+        if (!root.defaultSink) return "cc-speaker.svg";
+        var ff = root.defaultSink.formFactor ? String(root.defaultSink.formFactor).toLowerCase() : "";
+        var nm = root.defaultSink.name ? String(root.defaultSink.name).toLowerCase() : "";
+        if (ff.indexOf("head") !== -1 || nm.indexOf("bluez") !== -1 || nm.indexOf("headset") !== -1 || nm.indexOf("headphone") !== -1) {
+            return "cc-headphones.svg";
+        }
+        return "cc-speaker.svg";
+    }
+
+    readonly property real paNorm: 65536.0
+    readonly property var defaultSink: PA.PreferredDevice.sink
+    readonly property var defaultSource: PA.PreferredDevice.source
+    readonly property bool boostVolume: !!paConfig.raiseMaximumVolume
+    property bool showInactiveAudio: false
+
+    readonly property int liveVolPct: defaultSink ? Math.max(0, Math.min(150, Math.round(Number(defaultSink.volume) * 100 / paNorm))) : root.volPct
+    readonly property bool liveMuted: !!paConfig.globalMuteSinks || (defaultSink ? !!defaultSink.muted : root.muted)
+    readonly property int liveMicPct: defaultSource ? Math.max(0, Math.min(150, Math.round(Number(defaultSource.volume) * 100 / paNorm))) : root.micPct
+    readonly property bool liveMicMuted: !!paConfig.globalMuteSources || (defaultSource ? !!defaultSource.muted : root.micMuted)
+    readonly property bool micInUse: sourceOutputFilter.count > 0
+
+    function toggleOutputMute() {
+        PA.GlobalService.globalMuteSinks();
+    }
+
+    function unmuteOutputIfNeeded() {
+        if (paConfig.globalMuteSinks) PA.GlobalService.globalMuteSinks();
+        else if (root.defaultSink && root.defaultSink.muted) root.defaultSink.muted = false;
+    }
+
+    function toggleMicMute() {
+        PA.GlobalService.globalMuteSources();
+    }
+
+    function unmuteMicIfNeeded() {
+        if (paConfig.globalMuteSources) PA.GlobalService.globalMuteSources();
+        else if (root.defaultSource && root.defaultSource.muted) root.defaultSource.muted = false;
+    }
+
+    readonly property var btAdapter: BluezQt.Manager.usableAdapter
+    readonly property bool liveBtOn: btAdapter ? !!btAdapter.powered : root.btOn
+    readonly property var connectedBtDevices: {
+        var out = [];
+        var raw = BluezQt.Manager.devices || [];
+        for (var i = 0; i < raw.length; i++) {
+            if (raw[i] && raw[i].connected) out.push(raw[i]);
+        }
+        return out;
+    }
+
+    readonly property string btTileSubtitle: {
+        if (!liveBtOn) return "Off";
+        if (connectedBtDevices.length === 1) {
+            var d = connectedBtDevices[0];
+            var nm = d.friendlyName || d.name || "Connected";
+            var bp = d.battery ? Number(d.battery.percentage) : -1;
+            return bp >= 0 ? (nm + ", " + bp + "%") : nm;
+        }
+        if (connectedBtDevices.length > 1) return connectedBtDevices.length + " connected";
+        return "On";
+    }
+
+    readonly property string nightTileSubtitle: {
+        if (Brightness.NightLightInhibitor.inhibited) return "Paused";
+        if (root.nightOn) return root.nightTemp + "K";
+        return "Off";
+    }
+
+    // Active view: "control" | "weather" | "calendar" | "audio" | "wifi" | "bluetooth" | "nightlight" | "power" | "connect" | "notifications" | "clipboard"
     property string activeTab: "control"
+    property string audioSubTab: "devices"
     property string tempText: "24°C"
     property string feelsText: "24°C"
     property int humidity: 48
@@ -40,22 +207,33 @@ PlasmoidItem {
     property bool btOn: false
     property int volPct: 50
     property bool muted: false
+    property int micPct: 100
+    property bool micMuted: false
     property int brightPct: 80
     property int brightMax: 100
     property bool nightOn: false
+    property int nightTemp: 6500
+    property int nightTarget: 4500
     property bool dndOn: false
     property bool inhibitOn: false
     property string powerProfile: "balanced"
     property int batPct: 100
     property string batStatus: "Full"
+    property real batWatts: 0.0
+    property string batTime: ""
+    property int batHealth: -1
+    property int batCycles: -1
     property var connectDevices: []
 
-    readonly property bool anyDeviceReachable: {
+    readonly property var reachableConnectDevices: {
+        var out = [];
         for (var i = 0; i < connectDevices.length; i++) {
-            if (connectDevices[i].reachable) return true;
+            if (connectDevices[i].reachable) out.push(connectDevices[i]);
         }
-        return false;
+        return out;
     }
+
+    readonly property bool anyDeviceReachable: reachableConnectDevices.length > 0
 
     property string clockText: Qt.formatDateTime(new Date(), "ddd, MMM d HH:mm")
     property string fullClockSec: Qt.formatDateTime(new Date(), "HH:mm:ss")
@@ -69,12 +247,83 @@ PlasmoidItem {
     readonly property string inhibitScript: "python3 " + Qt.resolvedUrl("../scripts/inhibit_toggle.py").toString().replace("file://", "")
     readonly property string iconBase: "file://" + Qt.resolvedUrl("../icons/").toString().replace("file://", "")
 
+    function shQuote(s) {
+        return "'" + String(s).replace(/'/g, "'\\''") + "'";
+    }
+
+    function relTime(dt) {
+        if (!dt) return "";
+        var t = (dt instanceof Date) ? dt.getTime() : Date.parse(String(dt));
+        if (isNaN(t)) return "";
+        var sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+        if (sec < 45) return "now";
+        var min = Math.floor(sec / 60);
+        if (min < 60) return min + "m";
+        var hr = Math.floor(min / 60);
+        if (hr < 24) return hr + "h";
+        var days = Math.floor(hr / 24);
+        return days + "d";
+    }
+
+    function openNotification(rowIdx, hasDefault, actionNames, urls, desktopEntry, expired) {
+        var idx = notifModel.index(rowIdx, 0);
+        var acts = actionNames || [];
+        var hasNamedDefault = false;
+        for (var i = 0; i < acts.length; i++) {
+            if (String(acts[i]) === "default") { hasNamedDefault = true; break; }
+        }
+        if (hasDefault && !expired) {
+            notifModel.invokeDefaultAction(idx, NotificationManager.Notifications.Close);
+            root.expanded = false;
+            return;
+        }
+        if (hasNamedDefault && !expired) {
+            notifModel.invokeAction(idx, "default", NotificationManager.Notifications.Close);
+            root.expanded = false;
+            return;
+        }
+        if (urls && urls.length > 0 && String(urls[0]) !== "") {
+            root.run("nohup kioclient exec " + root.shQuote(String(urls[0])) + " >/dev/null 2>&1 &");
+            notifModel.close(idx);
+            root.expanded = false;
+            return;
+        }
+        if (desktopEntry && String(desktopEntry) !== "") {
+            var de = String(desktopEntry).replace(/\.desktop$/i, "");
+            var q = root.shQuote(de);
+            var qd = root.shQuote(de + ".desktop");
+            root.run("nohup sh -c \"gtk-launch " + q + " || gtk-launch " + qd + "\" >/dev/null 2>&1 &");
+            notifModel.close(idx);
+            root.expanded = false;
+            return;
+        }
+        if (hasDefault) {
+            notifModel.invokeDefaultAction(idx, NotificationManager.Notifications.Close);
+            root.expanded = false;
+        }
+    }
+
+    function refreshClock() {
+        var now = new Date();
+        root.clockText = Qt.formatDateTime(now, "ddd, MMM d HH:mm");
+        root.fullClockSec = Qt.formatDateTime(now, "HH:mm:ss");
+        root.headerDateStr = Qt.formatDateTime(now, "dddd, d MMMM");
+        root.fullDateLong = Qt.formatDateTime(now, "dddd, d MMMM yyyy");
+    }
+
+    onExpandedChanged: {
+        if (root.expanded) {
+            root.refreshClock();
+        }
+    }
+
     function openTab(tabName) {
         if (root.expanded && root.activeTab === tabName) {
             root.expanded = false;
         } else {
             root.activeTab = tabName;
             root.expanded = true;
+            root.refreshClock();
             fullStatusSrc.connectSource(root.fullCmd);
         }
     }
@@ -109,27 +358,23 @@ PlasmoidItem {
     }
 
     Timer {
-        interval: 1000
+        interval: (root.expanded && root.activeTab === "calendar") ? 1000 : 15000
         running: true
         repeat: true
-        onTriggered: {
-            var now = new Date();
-            root.clockText = Qt.formatDateTime(now, "ddd, MMM d HH:mm");
-            root.fullClockSec = Qt.formatDateTime(now, "HH:mm:ss");
-            root.headerDateStr = Qt.formatDateTime(now, "dddd, d MMMM");
-            root.fullDateLong = Qt.formatDateTime(now, "dddd, d MMMM yyyy");
-        }
+        onTriggered: root.refreshClock()
     }
 
     // Permanently hide keep-alive stock applets (notifications & clipboard) so
     // they NEVER pop up a duplicate grey bell when a notification arrives,
     // while keeping org.freedesktop.Notifications and Meta+V Klipper 100% live.
+    property int hideAppletTicks: 0
     Timer {
-        interval: 500
+        interval: root.hideAppletTicks < 6 ? 500 : 3000
         running: true
         repeat: true
         triggeredOnStart: true
         onTriggered: {
+            if (root.hideAppletTicks < 6) root.hideAppletTicks += 1;
             if (Plasmoid.containment && Plasmoid.containment.corona && Plasmoid.containment.corona.editMode) return;
             var p = root.parent;
             while (p && !(p instanceof GridLayout)) {
@@ -194,14 +439,22 @@ PlasmoidItem {
                 root.btOn = d.bt_on;
                 root.volPct = d.vol;
                 root.muted = d.muted;
+                if (d.mic !== undefined) root.micPct = d.mic;
+                if (d.mic_muted !== undefined) root.micMuted = !!d.mic_muted;
                 root.brightPct = d.bright;
                 root.brightMax = d.bright_max;
                 root.nightOn = d.night_on;
+                if (d.night_temp !== undefined) root.nightTemp = d.night_temp;
+                if (d.night_target !== undefined) root.nightTarget = d.night_target;
                 root.dndOn = d.dnd;
                 if (d.inhibit_on !== undefined) root.inhibitOn = !!d.inhibit_on;
                 root.powerProfile = d.power_profile || "balanced";
                 root.batPct = d.bat;
                 root.batStatus = d.bat_status;
+                if (d.bat_watts !== undefined) root.batWatts = Number(d.bat_watts);
+                if (d.bat_time !== undefined) root.batTime = String(d.bat_time);
+                if (d.bat_health !== undefined) root.batHealth = Number(d.bat_health);
+                if (d.bat_cycles !== undefined) root.batCycles = Number(d.bat_cycles);
                 root.connectDevices = d.devices || [];
             } catch (e) {}
         }
@@ -272,182 +525,113 @@ PlasmoidItem {
         }
     }
 
-    // Reusable sleek Control Centre Pill Slider
-    component PillSlider: Item {
-        id: ps
-        property int value: 50
-        property int minValue: 0
-        property int maxValue: 100
-        signal valueChangedByUser(int newVal)
-
-        Layout.fillWidth: true
-        Layout.preferredHeight: 28
-
-        Rectangle {
-            id: track
-            anchors.verticalCenter: parent.verticalCenter
-            width: parent.width
-            height: 24
-            radius: 12
-            color: "#222130"
-
-            Rectangle {
-                height: parent.height
-                radius: 12
-                width: Math.max(24, parent.width * Math.max(0, Math.min(1, (ps.value - ps.minValue) / Math.max(1, ps.maxValue - ps.minValue))))
-                color: Qt.rgba(0.76, 0.58, 1.0, 0.24)
-            }
-
-            Rectangle {
-                width: 24; height: 24; radius: 12
-                color: "#FFFFFF"
-                x: Math.max(0, Math.min(track.width - width, (track.width - width) * ((ps.value - ps.minValue) / Math.max(1, ps.maxValue - ps.minValue))))
-                anchors.verticalCenter: parent.verticalCenter
-            }
-        }
-
-        MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            function updateFromX(mx) {
-                var ratio = Math.max(0, Math.min(1, (mx - 12) / Math.max(1, width - 24)));
-                var nv = Math.round(ps.minValue + ratio * (ps.maxValue - ps.minValue));
-                if (nv !== ps.value) {
-                    ps.value = nv;
-                    ps.valueChangedByUser(nv);
-                }
-            }
-            onPressed: function(m) { updateFromX(m.x); }
-            onPositionChanged: function(m) { if (pressed) updateFromX(m.x); }
-        }
-    }
-
-    // Reusable 2x2 Control Centre Tile
-    component FeatureTile: Rectangle {
-        id: ft
+    // Reusable compact centered square bento tile (borderless matte tonal elevation)
+    component BentoTile: Rectangle {
+        id: btTile
         property bool active: false
         property string title: ""
         property string subtitle: ""
-        property string iconActive: ""
-        property string iconInactive: ""
-        property bool mutedTitle: false
+        property string iconFile: ""
         signal tileClicked()
-        signal chevronClicked()
 
         Layout.fillWidth: true
-        Layout.preferredHeight: 112
-        radius: 18
-        color: tileMa.containsMouse ? "#201F30" : "#181724"
-        border.width: 1
-        border.color: tileMa.containsMouse ? Qt.rgba(0.76, 0.58, 1.0, 0.30) : Qt.rgba(1, 1, 1, 0.05)
+        Layout.preferredWidth: 0
+        Layout.preferredHeight: 92
+        radius: 16
+        color: btMa.containsMouse ? Qt.rgba(1, 1, 1, 0.125) : Qt.rgba(1, 1, 1, 0.08)
+        Behavior on color { ColorAnimation { duration: 110 } }
 
         MouseArea {
-            id: tileMa
+            id: btMa
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: ft.tileClicked()
+            onClicked: btTile.tileClicked()
         }
 
         ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 16
-            spacing: 10
+            anchors.centerIn: parent
+            width: parent.width - 14
+            spacing: 7
 
-            RowLayout {
-                Layout.fillWidth: true
+            Rectangle {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: 36
+                Layout.preferredHeight: 36
+                radius: 18
+                color: btTile.active ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                Behavior on color { ColorAnimation { duration: 130 } }
 
-                Rectangle {
-                    Layout.preferredWidth: 40
-                    Layout.preferredHeight: 40
-                    radius: 20
-                    color: ft.active ? "#CFA0FF" : "#292838"
-                    Behavior on color { ColorAnimation { duration: 150 } }
-
-                    Image {
-                        anchors.centerIn: parent
-                        source: root.iconBase + (ft.active ? ft.iconActive : ft.iconInactive)
-                        width: 20; height: 20; sourceSize.width: 20; sourceSize.height: 20; smooth: true
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Item {
-                    Layout.preferredWidth: 22
-                    Layout.preferredHeight: 22
-                    Image {
-                        anchors.centerIn: parent
-                        source: root.iconBase + "cc-chevron.svg"
-                        width: 16; height: 16; sourceSize.width: 16; sourceSize.height: 16; smooth: true
-                        opacity: chevMa.containsMouse ? 1.0 : 0.7
-                    }
-                    MouseArea {
-                        id: chevMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: ft.chevronClicked()
-                    }
+                Image {
+                    anchors.centerIn: parent
+                    source: root.iconBase + btTile.iconFile
+                    width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true
                 }
             }
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: 1
                 Text {
-                    text: ft.title
-                    color: ft.mutedTitle ? "#A8A4BE" : "#F4F5FC"
-                    font.family: "Adwaita Sans"; font.pixelSize: 15
-                    font.weight: ft.mutedTitle ? Font.Medium : Font.DemiBold
+                    text: btTile.title
+                    color: "#F7F6FC"
+                    horizontalAlignment: Text.AlignHCenter
+                    font.family: "Adwaita Sans"; font.pixelSize: 12
+                    font.weight: Font.DemiBold
                     elide: Text.ElideRight; Layout.fillWidth: true
                 }
                 Text {
-                    text: ft.subtitle
-                    color: ft.mutedTitle ? "#7D7996" : "#A6A2C0"
-                    font.family: "Adwaita Sans"; font.pixelSize: 13
+                    text: btTile.subtitle
+                    color: btTile.active ? "#D2B8FF" : "#9A97B0"
+                    horizontalAlignment: Text.AlignHCenter
+                    font.family: "Adwaita Sans"; font.pixelSize: 11
                     elide: Text.ElideRight; Layout.fillWidth: true
                 }
             }
         }
     }
 
-    // Reusable compact header for sub-views (Power / Connect / Alerts / Clipboard)
-    component SubHeader: RowLayout {
-        id: sh
-        property string titleText: ""
-        property string subtitleText: ""
-        property string rightIcon: ""
-        signal rightClicked()
+    // Detached circular matte glass action button beside each Pearl Mist slider
+    component SliderCircleBtn: Item {
+        id: scb
+        property string iconFile: ""
+        property bool active: false
+        property bool showDot: false
+        signal clicked()
 
-        Layout.fillWidth: true
-        spacing: 12
+        Layout.preferredWidth: 40
+        Layout.preferredHeight: 40
 
-        Item {
-            Layout.preferredWidth: 32
-            Layout.preferredHeight: 32
-            Layout.alignment: Qt.AlignVCenter
-            Rectangle { anchors.fill: parent; radius: 9; color: backMa.containsMouse ? Qt.rgba(0.80, 0.65, 1.0, 0.16) : "transparent"; Behavior on color { ColorAnimation { duration: 120 } } }
-            Image { anchors.centerIn: parent; source: root.iconBase + "cc-back.svg"; width: 16; height: 16; sourceSize.width: 16; sourceSize.height: 16; smooth: true; opacity: backMa.containsMouse ? 1.0 : 0.85 }
-            MouseArea { id: backMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activeTab = "control" }
+        Rectangle {
+            anchors.fill: parent
+            radius: 20
+            color: scb.active
+                ? (scbMa.containsMouse ? "#A374EA" : "#8E5CD9")
+                : (scbMa.containsMouse ? Qt.rgba(1, 1, 1, 0.145) : Qt.rgba(1, 1, 1, 0.09))
+            Behavior on color { ColorAnimation { duration: 110 } }
         }
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignVCenter
-            spacing: 1
-            Text { text: sh.titleText; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 19; font.weight: Font.Bold; Layout.fillWidth: true; elide: Text.ElideRight }
-            Text { text: sh.subtitleText; color: "#A4A0BE"; font.family: "Adwaita Sans"; font.pixelSize: 12; Layout.fillWidth: true; elide: Text.ElideRight }
+        Image {
+            anchors.centerIn: parent
+            source: root.iconBase + scb.iconFile
+            width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true
+            opacity: (scb.active || scbMa.containsMouse) ? 1.0 : 0.90
         }
 
-        Item {
-            visible: sh.rightIcon !== ""
-            Layout.preferredWidth: 32
-            Layout.preferredHeight: 32
-            Layout.alignment: Qt.AlignVCenter
-            Rectangle { anchors.fill: parent; radius: 9; color: rMa.containsMouse ? "#242236" : "transparent" }
-            Image { anchors.centerIn: parent; source: sh.rightIcon !== "" ? (root.iconBase + sh.rightIcon) : ""; width: 18; height: 18; sourceSize.width: 18; sourceSize.height: 18; smooth: true; opacity: rMa.containsMouse ? 1.0 : 0.8 }
-            MouseArea { id: rMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sh.rightClicked() }
+        Rectangle {
+            visible: scb.showDot
+            width: 7; height: 7; radius: 3.5
+            color: "#5CE0A4"
+            anchors.top: parent.top; anchors.right: parent.right
+            anchors.topMargin: 5; anchors.rightMargin: 5
+        }
+
+        MouseArea {
+            id: scbMa
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: scb.clicked()
         }
     }
 
@@ -464,19 +648,34 @@ PlasmoidItem {
             anchors.centerIn: parent
             spacing: 6
 
-            // Media Trio (21px glyphs)
+            // Media Trio (21px glyphs, live MPRIS2 synced with MediaDeck)
             RowLayout {
                 spacing: 2
-                BarIconBtn { iconFile: "prev.svg"; iconSize: 21; implicitWidth: 28; implicitHeight: 36; onClicked: root.run("playerctl previous") }
                 BarIconBtn {
-                    iconFile: root.mediaStatus === "Playing" ? "pause.svg" : "play.svg"
-                    iconSize: 20; implicitWidth: 28; implicitHeight: 36
+                    iconFile: "prev.svg"; iconSize: 21; implicitWidth: 28; implicitHeight: 36
                     onClicked: {
-                        root.mediaStatus = root.mediaStatus === "Playing" ? "Paused" : "Playing";
-                        root.run("playerctl play-pause");
+                        if (root.curPlayer && root.curPlayer.canGoPrevious) root.curPlayer.Previous();
+                        else root.run("playerctl previous");
                     }
                 }
-                BarIconBtn { iconFile: "next.svg"; iconSize: 21; implicitWidth: 28; implicitHeight: 36; onClicked: root.run("playerctl next") }
+                BarIconBtn {
+                    iconFile: root.mediaPlaying ? "pause.svg" : "play.svg"
+                    iconSize: 20; implicitWidth: 28; implicitHeight: 36
+                    onClicked: {
+                        if (root.curPlayer && (root.curPlayer.canPlay || root.curPlayer.canPause)) root.curPlayer.PlayPause();
+                        else {
+                            root.mediaStatus = root.mediaStatus === "Playing" ? "Paused" : "Playing";
+                            root.run("playerctl play-pause");
+                        }
+                    }
+                }
+                BarIconBtn {
+                    iconFile: "next.svg"; iconSize: 21; implicitWidth: 28; implicitHeight: 36
+                    onClicked: {
+                        if (root.curPlayer && root.curPlayer.canGoNext) root.curPlayer.Next();
+                        else root.run("playerctl next");
+                    }
+                }
             }
 
             // Hairline divider
@@ -520,20 +719,45 @@ PlasmoidItem {
                 onClicked: root.openTab("control")
             }
 
-            // Volume
+            // Microphone In-Use Indicator (shown only while an app is recording)
             BarIconBtn {
-                iconFile: root.muted ? "vol-mute.svg" : "vol.svg"; iconSize: 22; implicitWidth: 32; implicitHeight: 36
+                visible: root.micInUse
+                iconFile: root.liveMicMuted ? "cc-mic-mute.svg" : "tb-mic-live.svg"
+                iconSize: 20; implicitWidth: 28; implicitHeight: 36
+                activeHighlight: root.activeTab === "audio"
                 onClicked: function(btn) {
                     if (btn === Qt.RightButton) {
-                        root.muted = !root.muted;
-                        root.run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle");
+                        root.toggleMicMute();
                     } else {
-                        root.openTab("control");
+                        root.audioSubTab = "apps";
+                        root.openTab("audio");
+                    }
+                }
+            }
+
+            // Volume
+            BarIconBtn {
+                iconFile: root.liveMuted ? "vol-mute.svg" : "vol.svg"; iconSize: 22; implicitWidth: 32; implicitHeight: 36
+                activeHighlight: root.activeTab === "audio"
+                onClicked: function(btn) {
+                    if (btn === Qt.RightButton) {
+                        root.toggleOutputMute();
+                    } else {
+                        root.audioSubTab = "devices";
+                        root.openTab("audio");
                     }
                 }
                 onScrolled: function(dy) {
-                    if (dy > 0) root.run("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+");
-                    else root.run("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-");
+                    var step = 5;
+                    var maxP = root.boostVolume ? 150 : 100;
+                    if (root.defaultSink) {
+                        var next = Math.max(0, Math.min(maxP, root.liveVolPct + (dy > 0 ? step : -step)));
+                        root.defaultSink.volume = Math.round(next * root.paNorm / 100);
+                        if (next > 0) root.unmuteOutputIfNeeded();
+                    } else {
+                        if (dy > 0) root.run("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+");
+                        else root.run("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-");
+                    }
                 }
             }
 
@@ -643,197 +867,586 @@ PlasmoidItem {
     }
 
     // =========================================================================
-    // UNIFIED POPUP (Sleek #100F19 Twilight Lavender Control Centre System)
+    // UNIFIED POPUP (Clean Borderless ObsidianGlass Bento Control Center)
     // =========================================================================
     fullRepresentation: Item {
-        Layout.minimumWidth: 380
-        Layout.minimumHeight: 540
-        Layout.preferredWidth: 400
-        Layout.preferredHeight: (root.activeTab === "control" || root.activeTab === "weather" || root.activeTab === "calendar" || root.activeTab === "clipboard") ? 580 : 480
+        Layout.minimumWidth: 400
+        Layout.minimumHeight: 510
+        Layout.preferredWidth: 412
+        Layout.preferredHeight: {
+            if (root.activeTab === "audio") return 630;
+            if (root.activeTab === "wifi") return 590;
+            if (root.activeTab === "bluetooth") return 560;
+            if (root.activeTab === "nightlight") return 590;
+            if (root.activeTab === "notifications") return 590;
+            if (root.activeTab === "clipboard") return 590;
+            if (root.activeTab === "weather") return 550;
+            if (root.activeTab === "calendar") return 550;
+            if (root.activeTab === "power") return 560;
+            if (root.activeTab === "connect") return 540;
+            return mediaDeck.expandedDrawer ? (mediaDeck.hasMultiplePlayers ? 636 : 600) : 558;
+        }
 
         ColumnLayout {
             anchors.fill: parent
             anchors.margins: 14
-            spacing: 16
+            spacing: 12
 
-            // === SHARED HEADER + TABS FOR Control / Weather / Calendar ===
+            // === TAB: CONTROL CENTRE (Bento Grid + Pearl Sliders + Live Media) ===
             ColumnLayout {
-                visible: root.activeTab === "control" || root.activeTab === "weather" || root.activeTab === "calendar"
-                Layout.fillWidth: true
-                spacing: 16
+                visible: root.activeTab === "control"
+                Layout.fillWidth: true; Layout.fillHeight: true; spacing: 10
 
+                // Compact Identity Header + Joined Settings | Power Capsule
                 RowLayout {
                     Layout.fillWidth: true
-                    ColumnLayout {
-                        spacing: 3
-                        Text { text: "Control Centre"; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 20; font.weight: Font.Bold }
-                        Text { text: root.headerDateStr; color: "#A4A0BE"; font.family: "Adwaita Sans"; font.pixelSize: 13 }
-                    }
-                    Item { Layout.fillWidth: true }
-                    Item {
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
-                        Image { anchors.centerIn: parent; source: root.iconBase + "cc-sliders.svg"; width: 20; height: 20; sourceSize.width: 20; sourceSize.height: 20; smooth: true; opacity: topSetMa.containsMouse ? 1.0 : 0.78 }
-                        MouseArea { id: topSetMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.expanded = false; root.run("nohup systemsettings >/dev/null 2>&1 &"); } }
-                    }
-                }
+                    spacing: 12
 
-                Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 44; radius: 13; color: "#090810"
-                    RowLayout {
-                        anchors.fill: parent; anchors.margins: 4; spacing: 4
-                        Repeater {
-                            model: [{"id": "control", "label": "Control"}, {"id": "weather", "label": "Weather"}, {"id": "calendar", "label": "Calendar"}]
-                            Rectangle {
-                                Layout.fillWidth: true; Layout.fillHeight: true; radius: 10
-                                color: root.activeTab === modelData.id ? "#252236" : "transparent"
-                                Text { anchors.centerIn: parent; text: modelData.label; color: root.activeTab === modelData.id ? "#C494FF" : "#A09CB8"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.Medium }
-                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.activeTab = modelData.id }
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 11
+
+                            Item {
+                                Layout.preferredWidth: 38
+                                Layout.preferredHeight: 38
+
+                                Rectangle {
+                                    id: avatarMask
+                                    anchors.fill: parent
+                                    radius: 19
+                                    visible: false
+                                    layer.enabled: true
+                                    color: "#FFFFFF"
+                                }
+
+                                Rectangle {
+                                    visible: avatarImg.status !== Image.Ready
+                                    anchors.fill: parent
+                                    radius: 19
+                                    color: Qt.rgba(1, 1, 1, 0.11)
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: root.userInitials
+                                        color: "#F7F6FC"
+                                        font.family: "Adwaita Sans"
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+
+                                Image {
+                                    id: avatarImg
+                                    anchors.fill: parent
+                                    visible: false
+                                    source: sysUser.faceIconUrl && String(sysUser.faceIconUrl) !== "" ? sysUser.faceIconUrl : ""
+                                    fillMode: Image.PreserveAspectCrop
+                                    smooth: true
+                                }
+
+                                MultiEffect {
+                                    anchors.fill: parent
+                                    visible: avatarImg.status === Image.Ready
+                                    source: avatarImg
+                                    maskEnabled: true
+                                    maskSource: avatarMask
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    text: root.userDisplayName
+                                    color: "#F7F6FC"
+                                    font.family: "Adwaita Sans"
+                                    font.pixelSize: 15
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: root.userSubtitle
+                                    color: root.batStatus === "Charging" ? "#5CE0A4" : (root.batPct <= 20 ? "#F46C88" : "#9A97B0")
+                                    font.family: "Adwaita Sans"
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.activeTab = "power"
+                        }
+                    }
+
+                    // Joined Settings | Power pill capsule (per-corner rounded hover)
+                    Rectangle {
+                        Layout.preferredWidth: 88
+                        Layout.preferredHeight: 38
+                        radius: 19
+                        color: Qt.rgba(1, 1, 1, 0.085)
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 0
+
+                            Item {
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                Rectangle {
+                                    anchors.fill: parent
+                                    topLeftRadius: 19; bottomLeftRadius: 19
+                                    color: hdrSetMa.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+                                Image { anchors.centerIn: parent; source: root.iconBase + "cc-gear.svg"; width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true; opacity: hdrSetMa.containsMouse ? 1.0 : 0.90 }
+                                MouseArea { id: hdrSetMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.expanded = false; root.run("nohup systemsettings >/dev/null 2>&1 &"); } }
+                            }
+
+                            Rectangle { Layout.preferredWidth: 1; Layout.preferredHeight: 16; Layout.alignment: Qt.AlignVCenter; color: Qt.rgba(1, 1, 1, 0.13) }
+
+                            Item {
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                Rectangle {
+                                    anchors.fill: parent
+                                    topRightRadius: 19; bottomRightRadius: 19
+                                    color: hdrPwrMa.containsMouse ? Qt.rgba(0.95, 0.42, 0.53, 0.24) : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+                                Image { anchors.centerIn: parent; source: root.iconBase + "cc-power.svg"; width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true; opacity: hdrPwrMa.containsMouse ? 1.0 : 0.90 }
+                                MouseArea { id: hdrPwrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.expanded = false; root.run("qdbus6 org.kde.LogoutPrompt /LogoutPrompt promptAll"); } }
                             }
                         }
                     }
                 }
-            }
 
-            // === TAB: CONTROL CENTRE ===
-            ColumnLayout {
-                visible: root.activeTab === "control"
-                Layout.fillWidth: true; Layout.fillHeight: true; spacing: 16
+                // Bento Row 1: Grouped Wi-Fi + Bluetooth card (left) + Centered KDE Connect / Power card (right)
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 114
+                    Layout.topMargin: 2
+                    spacing: 10
 
-                GridLayout {
-                    Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 12
-                    FeatureTile {
-                        active: root.wifiOn; title: "Wi-Fi"; subtitle: root.wifiOn ? root.wifiSsid : "Disabled"
-                        iconActive: "cc-wifi-dark.svg"; iconInactive: "cc-wifi-light.svg"
-                        onTileClicked: { root.wifiOn = !root.wifiOn; root.run("nmcli radio wifi " + (root.wifiOn ? "on" : "off")); }
-                        onChevronClicked: { root.expanded = false; root.run("nohup kcmshell6 kcm_networkmanagement >/dev/null 2>&1 &"); }
+                    // Left grouped connectivity card (zero border, per-corner rounded hover)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: 16
+                        color: Qt.rgba(1, 1, 1, 0.08)
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: 0
+
+                            // Wi-Fi row
+                            Item {
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                Rectangle {
+                                    anchors.fill: parent
+                                    topLeftRadius: 16; topRightRadius: 16
+                                    color: wifiRowMa.containsMouse ? Qt.rgba(1, 1, 1, 0.065) : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+                                MouseArea { id: wifiRowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activeTab = "wifi" }
+
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 11
+
+                                    Item {
+                                        Layout.preferredWidth: 36; Layout.preferredHeight: 36
+                                        Rectangle {
+                                            anchors.fill: parent; radius: 18
+                                            color: root.wifiOn ? (wifiBtnMa.containsMouse ? "#A374EA" : "#8E5CD9") : (wifiBtnMa.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12))
+                                            Behavior on color { ColorAnimation { duration: 120 } }
+                                        }
+                                        Image { anchors.centerIn: parent; source: root.iconBase + "cc-wifi-light.svg"; width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true }
+                                        MouseArea { id: wifiBtnMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.wifiOn = !root.wifiOn; root.run("nmcli radio wifi " + (root.wifiOn ? "on" : "off")); } }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true; spacing: 1
+                                        Text { text: "Wi-Fi"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                        Text { text: root.wifiOn ? root.wifiSsid : "Off"; color: "#9A97B0"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
+
+                                    Image { source: root.iconBase + "cc-chevron.svg"; Layout.preferredWidth: 13; Layout.preferredHeight: 13; sourceSize.width: 13; sourceSize.height: 13; smooth: true; opacity: wifiRowMa.containsMouse ? 0.9 : 0.50 }
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 59; Layout.rightMargin: 12; Layout.preferredHeight: 1; color: Qt.rgba(1, 1, 1, 0.065) }
+
+                            // Bluetooth row
+                            Item {
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                Rectangle {
+                                    anchors.fill: parent
+                                    bottomLeftRadius: 16; bottomRightRadius: 16
+                                    color: btRowMa.containsMouse ? Qt.rgba(1, 1, 1, 0.065) : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                }
+                                MouseArea { id: btRowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.activeTab = "bluetooth" }
+
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 11
+
+                                    Item {
+                                        Layout.preferredWidth: 36; Layout.preferredHeight: 36
+                                        Rectangle {
+                                            anchors.fill: parent; radius: 18
+                                            color: root.liveBtOn ? (btBtnMa.containsMouse ? "#A374EA" : "#8E5CD9") : (btBtnMa.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.12))
+                                            Behavior on color { ColorAnimation { duration: 120 } }
+                                        }
+                                        Image { anchors.centerIn: parent; source: root.iconBase + "cc-bt-light.svg"; width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true }
+                                        MouseArea {
+                                            id: btBtnMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (root.btAdapter) root.btAdapter.powered = !root.btAdapter.powered;
+                                                else { root.btOn = !root.btOn; root.run("bluetoothctl power " + (root.btOn ? "on" : "off")); }
+                                            }
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true; spacing: 1
+                                        Text { text: "Bluetooth"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                        Text { text: root.btTileSubtitle; color: "#9A97B0"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
+
+                                    Image { source: root.iconBase + "cc-chevron.svg"; Layout.preferredWidth: 13; Layout.preferredHeight: 13; sourceSize.width: 13; sourceSize.height: 13; smooth: true; opacity: btRowMa.containsMouse ? 0.9 : 0.50 }
+                                }
+                            }
+                        }
                     }
-                    FeatureTile {
-                        active: root.btOn; title: "Bluetooth"; subtitle: root.btOn ? "Active" : "Disabled"
-                        iconActive: "cc-bt-dark.svg"; iconInactive: "cc-bt-light.svg"
-                        onTileClicked: { root.btOn = !root.btOn; root.run("bluetoothctl power " + (root.btOn ? "on" : "off")); }
-                        onChevronClicked: { root.expanded = false; root.run("nohup kcmshell6 kcm_bluetooth >/dev/null 2>&1 &"); }
-                    }
-                    FeatureTile {
-                        active: root.nightOn; title: "Night Light"; subtitle: root.nightOn ? "Enabled" : "Disabled"
-                        iconActive: "cc-moon-dark.svg"; iconInactive: "cc-moon-light.svg"
-                        onTileClicked: { root.nightOn = !root.nightOn; root.run("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut 'Toggle Night Color'"); }
-                        onChevronClicked: { root.expanded = false; root.run("nohup kcmshell6 kcm_nightlight >/dev/null 2>&1 &"); }
-                    }
-                    FeatureTile {
-                        active: false; mutedTitle: true; title: "Settings"; subtitle: "System preferences"
-                        iconActive: "cc-gear.svg"; iconInactive: "cc-gear.svg"
-                        onTileClicked: { root.expanded = false; root.run("nohup systemsettings >/dev/null 2>&1 &"); }
-                        onChevronClicked: { root.expanded = false; root.run("nohup systemsettings >/dev/null 2>&1 &"); }
+
+                    // Right card: KDE Connect when paired, otherwise Power Mode (vertically centered — no void!)
+                    Rectangle {
+                        Layout.preferredWidth: 124
+                        Layout.fillHeight: true
+                        radius: 16
+                        color: rightCardMa.containsMouse ? Qt.rgba(1, 1, 1, 0.125) : Qt.rgba(1, 1, 1, 0.08)
+                        Behavior on color { ColorAnimation { duration: 110 } }
+
+                        MouseArea {
+                            id: rightCardMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: root.activeTab = root.connectDevices.length > 0 ? "connect" : "power"
+                        }
+
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            width: parent.width - 18
+                            spacing: 8
+
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 20
+                                color: (root.connectDevices.length > 0 ? root.anyDeviceReachable : (root.livePowerProfile === "performance"))
+                                    ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                                Image {
+                                    anchors.centerIn: parent
+                                    source: root.iconBase + (root.connectDevices.length > 0 ? "cc-phone-big.svg" : (root.livePowerProfile === "power-saver" ? "cc-leaf.svg" : (root.livePowerProfile === "performance" ? "cc-rocket.svg" : "cc-gauge.svg")))
+                                    width: 18; height: 18; sourceSize.width: 18; sourceSize.height: 18; smooth: true
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 1
+                                Text {
+                                    text: {
+                                        if (root.reachableConnectDevices.length > 0) return root.reachableConnectDevices[0].name;
+                                        if (root.connectDevices.length > 0) return "KDE Connect";
+                                        return "Power Mode";
+                                    }
+                                    color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.DemiBold
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight; Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: {
+                                        if (root.reachableConnectDevices.length > 0) {
+                                            var k = root.reachableConnectDevices[0];
+                                            return k.battery >= 0 ? ("Connected, " + k.battery + "%") : "Connected";
+                                        }
+                                        if (root.connectDevices.length > 0) return "Offline";
+                                        return root.profileLabel(root.livePowerProfile);
+                                    }
+                                    color: (root.connectDevices.length > 0 && root.anyDeviceReachable) ? "#D2B8FF" : "#9A97B0"
+                                    font.family: "Adwaita Sans"; font.pixelSize: 11
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight; Layout.fillWidth: true
+                                }
+                            }
+                        }
                     }
                 }
 
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 8
-                        Image { source: root.iconBase + "cc-vol.svg"; width: 16; height: 16; sourceSize.width: 16; sourceSize.height: 16; smooth: true }
-                        Text { text: root.muted ? "Volume (Muted)" : "Volume"; color: "#EAEBF8"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.Medium; Layout.fillWidth: true }
-                        Text { text: root.volPct + "%"; color: "#C494FF"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.Medium }
+                // Bento Row 2: 3 truly equal centered matte tiles
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+
+                    BentoTile {
+                        active: root.dndOn
+                        title: "Do Not Disturb"
+                        subtitle: root.dndOn ? "On" : "Off"
+                        iconFile: root.dndOn ? "tb-bell-off.svg" : "tb-bell.svg"
+                        onTileClicked: {
+                            root.dndOn = !root.dndOn;
+                            root.run("qdbus6 org.kde.kglobalaccel /component/plasmashell invokeShortcut 'toggle do not disturb'");
+                        }
                     }
-                    PillSlider {
-                        value: root.volPct; minValue: 0; maxValue: 100
-                        onValueChangedByUser: function(v) { root.volPct = v; root.run("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ " + (v / 100.0).toFixed(2)); }
+
+                    BentoTile {
+                        active: root.nightOn
+                        title: "Night Light"
+                        subtitle: root.nightTileSubtitle
+                        iconFile: "cc-moon-light.svg"
+                        onTileClicked: {
+                            root.nightOn = !root.nightOn;
+                            root.run("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut 'Toggle Night Color'");
+                        }
+                    }
+
+                    BentoTile {
+                        active: root.inhibitOn
+                        title: "Keep Awake"
+                        subtitle: root.inhibitOn ? "Active" : "Off"
+                        iconFile: "cc-coffee.svg"
+                        onTileClicked: {
+                            root.inhibitOn = !root.inhibitOn;
+                            root.run(root.inhibitScript + (root.inhibitOn ? " on" : " off"));
+                        }
                     }
                 }
 
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 8
-                        Image { source: root.iconBase + "cc-sun.svg"; width: 16; height: 16; sourceSize.width: 16; sourceSize.height: 16; smooth: true }
-                        Text { text: "Brightness"; color: "#EAEBF8"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.Medium; Layout.fillWidth: true }
-                        Text { text: root.brightPct + "%"; color: "#C494FF"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.Medium }
-                    }
+                // Quiet hairline separating toggle deck from slider deck
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    Layout.bottomMargin: 2
+                    Layout.preferredHeight: 1
+                    color: Qt.rgba(1, 1, 1, 0.06)
+                }
+
+                // Tactile Pearl Mist Sliders + Neutral Aligned Circular Action Buttons
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
                     PillSlider {
-                        value: root.brightPct; minValue: 5; maxValue: 100
+                        barHeight: 40
+                        iconSource: root.iconBase + "cc-sun.svg"
+                        iconSourceDark: root.iconBase + "cc-sun-dark.svg"
+                        value: root.brightPct
+                        minValue: 5; maxValue: 100
                         onValueChangedByUser: function(v) {
                             root.brightPct = v;
                             var target = Math.max(1, Math.round((v / 100.0) * root.brightMax));
                             root.run("qdbus6 org.kde.Solid.PowerManagement /org/kde/Solid/PowerManagement/Actions/BrightnessControl setBrightness " + target);
                         }
                     }
+                    SliderCircleBtn {
+                        iconFile: "cc-sliders.svg"
+                        onClicked: root.activeTab = "nightlight"
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    PillSlider {
+                        barHeight: 40
+                        iconSource: root.iconBase + (root.liveMuted ? "vol-mute.svg" : "cc-vol.svg")
+                        iconSourceDark: root.iconBase + "cc-vol-dark.svg"
+                        value: Math.min(root.boostVolume ? 150 : 100, root.liveVolPct)
+                        valueText: root.liveMuted ? "Muted" : (root.liveVolPct + "%")
+                        minValue: 0; maxValue: root.boostVolume ? 150 : 100
+                        boostMark: root.boostVolume ? 100 : -1
+                        muted: root.liveMuted
+                        onIconClicked: root.toggleOutputMute()
+                        onValueChangedByUser: function(v) {
+                            if (root.defaultSink) {
+                                root.defaultSink.volume = Math.max(0, Math.round(v * root.paNorm / 100));
+                                if (v > 0) root.unmuteOutputIfNeeded();
+                            } else {
+                                root.volPct = v;
+                                root.run("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ " + (v / 100.0).toFixed(2));
+                            }
+                        }
+                    }
+                    SliderCircleBtn {
+                        iconFile: root.activeOutputIcon
+                        onClicked: { root.audioSubTab = "devices"; root.activeTab = "audio"; }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    PillSlider {
+                        barHeight: 40
+                        iconSource: root.iconBase + (root.liveMicMuted ? "cc-mic-mute.svg" : "cc-mic.svg")
+                        iconSourceDark: root.iconBase + "cc-mic-dark.svg"
+                        showIconDot: root.micInUse && !root.liveMicMuted
+                        value: Math.min(root.boostVolume ? 150 : 100, root.liveMicPct)
+                        valueText: root.liveMicMuted ? "Muted" : (root.liveMicPct + "%")
+                        minValue: 0; maxValue: root.boostVolume ? 150 : 100
+                        boostMark: root.boostVolume ? 100 : -1
+                        muted: root.liveMicMuted
+                        onIconClicked: root.toggleMicMute()
+                        onValueChangedByUser: function(v) {
+                            if (root.defaultSource) {
+                                root.defaultSource.volume = Math.max(0, Math.round(v * root.paNorm / 100));
+                                if (v > 0) root.unmuteMicIfNeeded();
+                            } else {
+                                root.micPct = v;
+                                root.run("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SOURCE@ " + (v / 100.0).toFixed(2));
+                            }
+                        }
+                    }
+                    SliderCircleBtn {
+                        iconFile: root.liveMicMuted ? "cc-mic-mute.svg" : "cc-mic.svg"
+                        active: root.liveMicMuted
+                        showDot: root.micInUse && !root.liveMicMuted
+                        onClicked: root.toggleMicMute()
+                    }
                 }
 
                 Item { Layout.fillHeight: true }
-                Rectangle { Layout.fillWidth: true; height: 1; color: "#222132" }
 
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 12
-                    Item {
-                        implicitWidth: batFooterRow.implicitWidth; implicitHeight: 36
-                        RowLayout {
-                            id: batFooterRow; anchors.verticalCenter: parent.verticalCenter; spacing: 12
-                            Image { source: root.iconBase + "cc-bat-green.svg"; width: 24; height: 14; sourceSize.width: 24; sourceSize.height: 14; smooth: true }
-                            ColumnLayout {
-                                spacing: 1
-                                Text { text: root.batPct + "%"; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 15; font.weight: Font.Bold }
-                                Text { text: root.batteryLabel(root.batStatus); color: "#9C98B8"; font.family: "Adwaita Sans"; font.pixelSize: 12 }
-                            }
-                        }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.activeTab = "power" }
-                    }
-                    Item { Layout.fillWidth: true }
-                    Rectangle {
-                        Layout.preferredWidth: 38
-                        Layout.preferredHeight: 38
-                        radius: 11
-                        color: root.muted ? "#CFA0FF" : (muteBtnMa.containsMouse ? "#2B293D" : "#222130")
-                        Image { anchors.centerIn: parent; source: root.iconBase + (root.muted ? "vol-mute.svg" : "cc-vol.svg"); width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true }
-                        MouseArea { id: muteBtnMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.muted = !root.muted; root.run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"); } }
-                    }
-                    Item {
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                        Image { anchors.centerIn: parent; source: root.iconBase + "cc-power.svg"; width: 19; height: 19; sourceSize.width: 19; sourceSize.height: 19; smooth: true; opacity: pwrMa.containsMouse ? 1.0 : 0.78 }
-                        MouseArea { id: pwrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.expanded = false; root.run("qdbus6 org.kde.LogoutPrompt /LogoutPrompt promptAll"); } }
-                    }
+                // Ambient Album-Art Glass Music Deck (tap title to toggle Shuffle/Repeat/App)
+                MediaDeck {
+                    id: mediaDeck
+                    iconBase: root.iconBase
+                    mediaModel: mprisModel
+                    player: root.curPlayer
+                    isPlaying: root.mediaPlaying
+                    popupOpen: root.expanded && root.activeTab === "control"
+                    onRequestClosePopup: root.expanded = false
+                    onSelectPlayerIndex: function(idx) { mprisModel.currentIndex = idx; }
                 }
+            }
+
+            // === SUB-VIEW: SOUND & MICROPHONE MIXER ===
+            AudioView {
+                visible: root.activeTab === "audio"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                iconBase: root.iconBase
+                sinkModel: sinkFilter
+                sourceModel: sourceFilter
+                sinkInputModel: sinkInputFilter
+                sourceOutputModel: sourceOutputFilter
+                cardModel: paCardModel
+                defaultSink: root.defaultSink
+                defaultSource: root.defaultSource
+                boostVolume: root.boostVolume
+                showInactiveDevices: root.showInactiveAudio
+                subTab: root.audioSubTab
+                onBackRequested: root.activeTab = "control"
+                onOpenSettings: function(cmd) { root.expanded = false; root.run(cmd); }
+                onBoostToggled: { paConfig.raiseMaximumVolume = !paConfig.raiseMaximumVolume; }
+                onShowInactiveToggled: { root.showInactiveAudio = !root.showInactiveAudio; }
+                onSubTabRequested: function(tab) { root.audioSubTab = tab; }
+                onOutputMuteRequested: root.toggleOutputMute()
+                onOutputUnmuteRequested: root.unmuteOutputIfNeeded()
+                onMicMuteRequested: root.toggleMicMute()
+                onMicUnmuteRequested: root.unmuteMicIfNeeded()
+            }
+
+            // === SUB-VIEW: NETWORKS ===
+            NetworkView {
+                visible: root.activeTab === "wifi"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                iconBase: root.iconBase
+                wifiOn: root.wifiOn
+                wifiSsid: root.wifiSsid
+                onBackRequested: root.activeTab = "control"
+                onOpenSettings: function(cmd) { root.expanded = false; root.run(cmd); }
+                onWifiStateChanged: function(enabled) { root.wifiOn = enabled; }
+            }
+
+            // === SUB-VIEW: BLUETOOTH & DEVICES ===
+            BluetoothView {
+                visible: root.activeTab === "bluetooth"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                iconBase: root.iconBase
+                onBackRequested: root.activeTab = "control"
+                onOpenSettings: function(cmd) { root.expanded = false; root.run(cmd); }
+            }
+
+            // === SUB-VIEW: DISPLAY & NIGHT LIGHT ===
+            NightLightView {
+                visible: root.activeTab === "nightlight"
+                popupOpen: root.expanded && root.activeTab === "nightlight"
+                Layout.fillWidth: true; Layout.fillHeight: true
+                iconBase: root.iconBase
+                nightOn: root.nightOn
+                nightTemp: root.nightTemp
+                nightTarget: root.nightTarget
+                screenBrightnessControl: screenBright
+                kbdBrightnessControl: kbdBright
+                onBackRequested: root.activeTab = "control"
+                onRunCmd: function(c) { root.run(c); }
+                onOpenSettings: function(cmd) { root.expanded = false; root.run(cmd); }
+                onNightToggled: { root.nightOn = !root.nightOn; root.run("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut 'Toggle Night Color'"); }
             }
 
             // === TAB: WEATHER ===
             ColumnLayout {
                 visible: root.activeTab === "weather"
-                Layout.fillWidth: true; Layout.fillHeight: true; spacing: 16
+                Layout.fillWidth: true; Layout.fillHeight: true; spacing: 14
+
+                SubHeader {
+                    iconBase: root.iconBase
+                    titleText: "Weather"
+                    subtitleText: root.weatherCond
+                    onBackClicked: root.activeTab = "control"
+                }
 
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 132; radius: 18; color: "#181724"
-                    border.width: 1; border.color: Qt.rgba(0.76, 0.58, 1.0, 0.25)
+                    Layout.fillWidth: true; Layout.preferredHeight: 152; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.08)
                     RowLayout {
-                        anchors.fill: parent; anchors.margins: 20; spacing: 14
+                        anchors.fill: parent; anchors.margins: 22; spacing: 16
                         ColumnLayout {
-                            Layout.fillWidth: true; spacing: 3
-                            Text { text: "LOCAL WEATHER"; color: "#C494FF"; font.family: "Adwaita Sans"; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 2 }
-                            Text { text: root.tempText; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 48; font.weight: Font.Medium }
-                            Text { text: root.weatherCond; color: "#D4D0EC"; font.family: "Adwaita Sans"; font.pixelSize: 14 }
+                            Layout.fillWidth: true; spacing: 4
+                            Text { text: "LOCAL WEATHER"; color: "#C5B8FF"; font.family: "Adwaita Sans"; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.6 }
+                            Text { text: root.tempText; color: "#F7F6FC"; font.family: "Noto Serif Display"; font.pixelSize: 52; font.weight: Font.Light }
+                            Text { text: root.weatherCond; color: "#D6D2EC"; font.family: "Adwaita Sans"; font.pixelSize: 14 }
                         }
                         ColumnLayout {
                             spacing: 8
-                            Text { text: "Feels: " + root.feelsText; color: "#C5C0DE"; font.family: "Adwaita Mono"; font.pixelSize: 13 }
-                            Text { text: "Humidity: " + root.humidity + "%"; color: "#C5C0DE"; font.family: "Adwaita Mono"; font.pixelSize: 13 }
-                            Text { text: "Wind: " + root.windKmh + " km/h"; color: "#C5C0DE"; font.family: "Adwaita Mono"; font.pixelSize: 13 }
+                            Text { text: "Feels " + root.feelsText; color: "#CFCBE6"; font.family: "Adwaita Sans"; font.pixelSize: 13 }
+                            Text { text: "Humidity " + root.humidity + "%"; color: "#CFCBE6"; font.family: "Adwaita Sans"; font.pixelSize: 13 }
+                            Text { text: "Wind " + root.windKmh + " km/h"; color: "#CFCBE6"; font.family: "Adwaita Sans"; font.pixelSize: 13 }
                         }
                     }
                 }
 
-                Text { text: "5-DAY FORECAST"; color: "#9C96B8"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 2 }
+                Text { Layout.leftMargin: 4; text: "5-day forecast"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.Medium }
 
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 220; radius: 18; color: "#181724"
+                    Layout.fillWidth: true; implicitHeight: fcCol.implicitHeight + 16; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.068)
                     ColumnLayout {
-                        anchors.fill: parent; anchors.margins: 18; spacing: 12
+                        id: fcCol
+                        anchors.fill: parent; anchors.margins: 8; spacing: 0
                         Repeater {
                             model: root.dailyForecast
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Text { text: modelData.date; color: "#ECEEFB"; font.family: "Adwaita Mono"; font.pixelSize: 13; Layout.preferredWidth: 62 }
-                                Text { text: modelData.cond; color: "#B2ACC8"; font.family: "Adwaita Sans"; font.pixelSize: 13; Layout.fillWidth: true }
-                                Text { text: modelData.lo + "° / " + modelData.hi + "°"; color: "#C494FF"; font.family: "Adwaita Mono"; font.pixelSize: 13 }
+                            delegate: Item {
+                                Layout.fillWidth: true; Layout.preferredHeight: 44
+                                Rectangle { visible: index > 0; anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: 10; anchors.rightMargin: 10; height: 1; color: Qt.rgba(1, 1, 1, 0.06) }
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                    Text { text: modelData.date; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.Medium; Layout.preferredWidth: 68 }
+                                    Text { text: modelData.cond; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 13; Layout.fillWidth: true }
+                                    Text { text: modelData.lo + "° / " + modelData.hi + "°"; color: "#C5B8FF"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.Medium }
+                                }
                             }
                         }
                     }
@@ -847,28 +1460,37 @@ PlasmoidItem {
                 visible: root.activeTab === "calendar"
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: 14
 
+                SubHeader {
+                    iconBase: root.iconBase
+                    titleText: "Calendar"
+                    subtitleText: root.fullDateLong
+                    onBackClicked: root.activeTab = "control"
+                }
+
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 88; radius: 18; color: "#181724"
+                    Layout.fillWidth: true; Layout.preferredHeight: 96; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.08)
                     ColumnLayout {
-                        anchors.fill: parent; anchors.margins: 18; spacing: 3
-                        Text { text: root.fullClockSec; color: "#F6F7FD"; font.family: "Adwaita Mono"; font.pixelSize: 32; font.weight: Font.Medium }
-                        Text { text: root.fullDateLong; color: "#C494FF"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.Medium }
+                        anchors.fill: parent; anchors.margins: 18; spacing: 2
+                        Text { text: root.fullClockSec; color: "#F7F6FC"; font.family: "Noto Serif Display"; font.pixelSize: 40; font.weight: Font.Light }
+                        Text { text: root.fullDateLong; color: "#C5B8FF"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.Medium }
                     }
                 }
 
                 Rectangle {
-                    Layout.fillWidth: true; Layout.fillHeight: true; radius: 18; color: "#181724"
+                    Layout.fillWidth: true; Layout.fillHeight: true; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.068)
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: 18; spacing: 12
                         RowLayout {
                             Layout.fillWidth: true
                             Text {
-                                text: "<"; color: "#C494FF"; font.pixelSize: 18; font.weight: Font.Bold
+                                text: "‹"; color: "#C5B8FF"; font.pixelSize: 22
                                 MouseArea { anchors.fill: parent; anchors.margins: -8; cursorShape: Qt.PointingHandCursor; onClicked: { if (root.calMonth === 0) { root.calMonth = 11; root.calYear -= 1; } else root.calMonth -= 1; } }
                             }
-                            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: Qt.formatDate(new Date(root.calYear, root.calMonth, 1), "MMMM yyyy"); color: "#F2F4FC"; font.family: "Adwaita Sans"; font.pixelSize: 15; font.weight: Font.DemiBold }
+                            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: Qt.formatDate(new Date(root.calYear, root.calMonth, 1), "MMMM yyyy"); color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 15; font.weight: Font.DemiBold }
                             Text {
-                                text: ">"; color: "#C494FF"; font.pixelSize: 18; font.weight: Font.Bold
+                                text: "›"; color: "#C5B8FF"; font.pixelSize: 22
                                 MouseArea { anchors.fill: parent; anchors.margins: -8; cursorShape: Qt.PointingHandCursor; onClicked: { if (root.calMonth === 11) { root.calMonth = 0; root.calYear += 1; } else root.calMonth += 1; } }
                             }
                         }
@@ -876,14 +1498,14 @@ PlasmoidItem {
                             Layout.fillWidth: true; columns: 7; columnSpacing: 6; rowSpacing: 6
                             Repeater {
                                 model: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-                                Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: modelData; color: "#8E88AC"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                                Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: modelData; color: "#9692AD"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.Medium }
                             }
                             Repeater {
                                 model: root.calendarCells(root.calYear, root.calMonth)
                                 Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 34; radius: 10
-                                    color: modelData.today ? "#CFA0FF" : "transparent"
-                                    Text { anchors.centerIn: parent; text: modelData.day; color: modelData.today ? "#100F19" : "#E6E8F6"; font.family: "Adwaita Mono"; font.pixelSize: 13; font.weight: modelData.today ? Font.Bold : Font.Normal }
+                                    Layout.fillWidth: true; Layout.preferredHeight: 38; radius: 19
+                                    color: modelData.today ? "#8E5CD9" : "transparent"
+                                    Text { anchors.centerIn: parent; text: modelData.day; color: modelData.today ? "#FFFFFF" : "#ECE9F8"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: modelData.today ? Font.Bold : Font.Normal }
                                 }
                             }
                         }
@@ -898,140 +1520,127 @@ PlasmoidItem {
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: 16
 
                 SubHeader {
+                    iconBase: root.iconBase
                     titleText: "Power & Battery"
-                    subtitleText: root.profileLabel(root.powerProfile) + " mode"
+                    subtitleText: root.profileLabel(root.livePowerProfile) + " mode"
                     rightIcon: "cc-gear.svg"
+                    onBackClicked: root.activeTab = "control"
                     onRightClicked: { root.expanded = false; root.run("nohup kcmshell6 kcm_powerdevilprofilesconfig >/dev/null 2>&1 &"); }
                 }
 
-                // Battery Hero Card
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 120; radius: 18; color: "#181724"
-                    border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.05)
+                    Layout.fillWidth: true; Layout.preferredHeight: 160; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.08)
 
                     ColumnLayout {
-                        anchors.fill: parent; anchors.margins: 20; spacing: 14
+                        anchors.fill: parent; anchors.margins: 22; spacing: 12
                         RowLayout {
-                            Layout.fillWidth: true; spacing: 12
-                            Image { visible: root.batStatus === "Charging"; source: root.iconBase + "cc-bolt.svg"; width: 18; height: 18; sourceSize.width: 18; sourceSize.height: 18; smooth: true }
-                            Text { text: root.batPct + "%"; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 38; font.weight: Font.Bold }
+                            Layout.fillWidth: true; spacing: 14
+                            Image { visible: root.batStatus === "Charging"; source: root.iconBase + "cc-bolt.svg"; Layout.preferredWidth: 20; Layout.preferredHeight: 20; sourceSize.width: 20; sourceSize.height: 20; smooth: true }
+                            Text { text: root.batPct + "%"; color: "#F8F6FE"; font.family: "Noto Serif Display"; font.pixelSize: 50; font.weight: Font.Light }
                             ColumnLayout {
                                 spacing: 2; Layout.fillWidth: true
-                                Text { text: root.batteryLabel(root.batStatus); color: "#D6D2EE"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.Medium }
-                                Text { text: root.profileLabel(root.powerProfile); color: "#9C98B8"; font.family: "Adwaita Sans"; font.pixelSize: 12 }
+                                Text { text: root.batteryLabel(root.batStatus); color: "#ECE9F8"; font.family: "Adwaita Sans"; font.pixelSize: 15; font.weight: Font.Medium }
+                                Text {
+                                    text: {
+                                        var parts = [];
+                                        if (root.batTime !== "") parts.push(root.batStatus === "Charging" ? (root.batTime + " to full") : (root.batTime + " left"));
+                                        if (root.batWatts > 0) parts.push(root.batWatts.toFixed(1) + " W");
+                                        return parts.length > 0 ? parts.join("  ·  ") : root.profileLabel(root.livePowerProfile);
+                                    }
+                                    color: "#A4A0BE"; font.family: "Adwaita Sans"; font.pixelSize: 13
+                                }
                             }
                         }
                         Rectangle {
-                            Layout.fillWidth: true; height: 10; radius: 5; color: "#262538"
+                            Layout.fillWidth: true; Layout.preferredHeight: 8; radius: 4; color: Qt.rgba(1, 1, 1, 0.09)
                             Rectangle {
-                                height: parent.height; radius: 5
-                                width: Math.max(12, parent.width * Math.max(0, Math.min(100, root.batPct)) / 100)
-                                color: root.batStatus === "Charging" ? "#5CE0A4" : (root.batPct <= 20 ? "#F46C88" : "#C494FF")
-                                Behavior on width { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
+                                height: parent.height; radius: 4
+                                width: Math.max(10, parent.width * Math.max(0, Math.min(100, root.batPct)) / 100)
+                                color: root.batStatus === "Charging" ? "#5CE0A4" : (root.batPct <= 20 ? "#F46C88" : "#F2F0FA")
+                                Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                             }
+                        }
+                        RowLayout {
+                            visible: root.batHealth >= 0 || root.batCycles >= 0
+                            Layout.fillWidth: true; spacing: 16
+                            Text { visible: root.batHealth >= 0; text: "Health " + root.batHealth + "%"; color: "#9E99B8"; font.family: "Adwaita Sans"; font.pixelSize: 12 }
+                            Text { visible: root.batCycles >= 0; text: root.batCycles + " cycles"; color: "#9E99B8"; font.family: "Adwaita Sans"; font.pixelSize: 12 }
+                            Item { Layout.fillWidth: true }
                         }
                     }
                 }
 
-                Text { text: "POWER PROFILE"; color: "#9C96B8"; font.family: "Adwaita Sans"; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 2 }
+                Text { Layout.leftMargin: 4; text: "Power mode"; color: "#D8D3EE"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.DemiBold }
 
-                // 3 Interactive Power Profile Cards
-                ColumnLayout {
-                    Layout.fillWidth: true; spacing: 10
-                    Repeater {
-                        model: [
-                            {"id": "power-saver", "title": "Power Saver", "sub": "Extended battery life", "iOn": "cc-leaf-dark.svg", "iOff": "cc-leaf.svg"},
-                            {"id": "balanced", "title": "Balanced", "sub": "Optimal daily performance", "iOn": "cc-gauge-dark.svg", "iOff": "cc-gauge.svg"},
-                            {"id": "performance", "title": "Performance", "sub": "Maximum CPU throughput", "iOn": "cc-rocket-dark.svg", "iOff": "cc-rocket.svg"}
-                        ]
-                        Rectangle {
-                            Layout.fillWidth: true; Layout.preferredHeight: 68; radius: 16
-                            color: root.powerProfile === modelData.id ? "#241F3A" : (ppMa.containsMouse ? "#201F30" : "#181724")
-                            border.width: 1
-                            border.color: root.powerProfile === modelData.id ? "#C494FF" : Qt.rgba(1, 1, 1, 0.05)
-
-                            RowLayout {
-                                anchors.fill: parent; anchors.margins: 14; spacing: 14
-                                Rectangle {
-                                    Layout.preferredWidth: 38
-                                    Layout.preferredHeight: 38
-                                    radius: 19
-                                    color: root.powerProfile === modelData.id ? "#CFA0FF" : "#292838"
-                                    Image { anchors.centerIn: parent; source: root.iconBase + (root.powerProfile === modelData.id ? modelData.iOn : modelData.iOff); width: 18; height: 18; sourceSize.width: 18; sourceSize.height: 18; smooth: true }
-                                }
-                                ColumnLayout {
-                                    Layout.fillWidth: true; spacing: 2
-                                    Text { text: modelData.title; color: "#F4F5FC"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.DemiBold }
-                                    Text { text: modelData.sub; color: "#A29EBC"; font.family: "Adwaita Sans"; font.pixelSize: 12 }
-                                }
-                                Rectangle {
-                                    visible: root.powerProfile === modelData.id
-                                    Layout.preferredWidth: 8
-                                    Layout.preferredHeight: 8
-                                    radius: 4; color: "#C494FF"
-                                }
-                            }
-                            MouseArea {
-                                id: ppMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    root.powerProfile = modelData.id;
-                                    root.run("powerprofilesctl set " + modelData.id);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Manually Block Sleep & Screen Locking Toggle (matching stock KDE Battery applet!)
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 64; radius: 16
-                    color: root.inhibitOn ? "#241F3A" : (inhMa.containsMouse ? "#201F30" : "#181724")
-                    border.width: 1
-                    border.color: root.inhibitOn ? "#C494FF" : Qt.rgba(1, 1, 1, 0.05)
+                    Layout.fillWidth: true; implicitHeight: ppGroup.implicitHeight; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.075)
+                    ColumnLayout {
+                        id: ppGroup; width: parent.width; spacing: 0
+                        Repeater {
+                            model: [
+                                {"id": "power-saver", "title": "Power Saver", "sub": "Extended battery life", "icon": "cc-leaf.svg"},
+                                {"id": "balanced", "title": "Balanced", "sub": "Everyday performance", "icon": "cc-gauge.svg"},
+                                {"id": "performance", "title": "Performance", "sub": "Maximum throughput", "icon": "cc-rocket.svg"}
+                            ]
+                            delegate: Item {
+                                Layout.fillWidth: true; Layout.preferredHeight: 60
+                                Rectangle { visible: index > 0; anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: 64; anchors.rightMargin: 16; height: 1; color: Qt.rgba(1, 1, 1, 0.06) }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    topLeftRadius: index === 0 ? 16 : 0; topRightRadius: index === 0 ? 16 : 0
+                                    bottomLeftRadius: index === 2 ? 16 : 0; bottomRightRadius: index === 2 ? 16 : 0
+                                    color: ppMa.containsMouse ? Qt.rgba(1, 1, 1, 0.07) : (root.livePowerProfile === modelData.id ? Qt.rgba(0.56, 0.36, 0.85, 0.16) : "transparent")
+                                }
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 16; spacing: 12
+                                    Rectangle {
+                                        Layout.preferredWidth: 36; Layout.preferredHeight: 36; radius: 18
+                                        color: root.livePowerProfile === modelData.id ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                                        Image { anchors.centerIn: parent; source: root.iconBase + modelData.icon; width: 18; height: 18; sourceSize.width: 18; sourceSize.height: 18; smooth: true }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true; spacing: 1
+                                        Text { text: modelData.title; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: root.livePowerProfile === modelData.id ? Font.DemiBold : Font.Medium }
+                                        Text { text: modelData.sub; color: "#9692AD"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
+                                    }
+                                    Image { visible: root.livePowerProfile === modelData.id; source: root.iconBase + "cc-check.svg"; Layout.preferredWidth: 15; Layout.preferredHeight: 15; sourceSize.width: 15; sourceSize.height: 15; smooth: true }
+                                }
+                                MouseArea {
+                                    id: ppMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.setPowerProfile(modelData.id)
+                                }
+                            }
+                        }
+                    }
+                }
 
+                Rectangle {
+                    Layout.fillWidth: true; Layout.preferredHeight: 60; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.08)
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 14; spacing: 12
                         Rectangle {
-                            Layout.preferredWidth: 36
-                            Layout.preferredHeight: 36
-                            Layout.alignment: Qt.AlignVCenter
-                            radius: 18
-                            color: root.inhibitOn ? "#CFA0FF" : "#292838"
-                            Image { anchors.centerIn: parent; source: root.iconBase + (root.inhibitOn ? "cc-coffee-dark.svg" : "cc-coffee.svg"); width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true }
+                            Layout.preferredWidth: 36; Layout.preferredHeight: 36; radius: 18
+                            color: root.inhibitOn ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                            Image { anchors.centerIn: parent; source: root.iconBase + "cc-coffee.svg"; width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true }
                         }
                         ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignVCenter
-                            spacing: 1
-                            Text { text: "Block Sleep & Lock"; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                            Text { text: root.inhibitOn ? "Keeping awake & unlocked" : "Allow automatic sleep & lock"; color: "#A29EBC"; font.family: "Adwaita Sans"; font.pixelSize: 12; Layout.fillWidth: true }
+                            Layout.fillWidth: true; spacing: 1
+                            Text { text: "Keep awake"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { text: root.inhibitOn ? "Sleep and lid-close paused" : "Pause automatic sleep and lock"; color: "#9A97B0"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
                         }
                         Rectangle {
-                            Layout.preferredWidth: 44
-                            Layout.preferredHeight: 24
-                            Layout.alignment: Qt.AlignVCenter
-                            radius: 12
-                            color: root.inhibitOn ? "#CFA0FF" : "#2E2C42"
-                            Behavior on color { ColorAnimation { duration: 150 } }
-                            Rectangle {
-                                width: 18; height: 18; radius: 9
-                                anchors.verticalCenter: parent.verticalCenter
-                                x: root.inhibitOn ? 23 : 3
-                                color: root.inhibitOn ? "#141122" : "#F4F5FC"
-                                Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                            }
+                            Layout.preferredWidth: 44; Layout.preferredHeight: 26; radius: 13
+                            color: root.inhibitOn ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.13)
+                            Behavior on color { ColorAnimation { duration: 140 } }
+                            Rectangle { width: 20; height: 20; radius: 10; anchors.verticalCenter: parent.verticalCenter; x: root.inhibitOn ? 21 : 3; color: "#FFFFFF"; Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } } }
                         }
                     }
-
                     MouseArea {
-                        id: inhMa
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            root.inhibitOn = !root.inhibitOn;
-                            root.run(root.inhibitScript + (root.inhibitOn ? " on" : " off"));
-                        }
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        onClicked: { root.inhibitOn = !root.inhibitOn; root.run(root.inhibitScript + (root.inhibitOn ? " on" : " off")); }
                     }
                 }
 
@@ -1044,69 +1653,67 @@ PlasmoidItem {
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: 16
 
                 SubHeader {
+                    iconBase: root.iconBase
                     titleText: "KDE Connect"
                     subtitleText: root.connectDevices.length + " paired device" + (root.connectDevices.length === 1 ? "" : "s")
                     rightIcon: "cc-refresh.svg"
+                    onBackClicked: root.activeTab = "control"
                     onRightClicked: fullStatusSrc.connectSource(root.fullCmd)
                 }
 
                 ListView {
-                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 12
+                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 14
                     model: root.connectDevices
 
                     delegate: Rectangle {
-                        width: ListView.view.width; height: 132; radius: 18; color: "#181724"
-                        border.width: 1; border.color: modelData.reachable ? Qt.rgba(0.76, 0.58, 1.0, 0.40) : Qt.rgba(1, 1, 1, 0.05)
+                        width: ListView.view.width; implicitHeight: kcInner.implicitHeight + 32; height: implicitHeight; radius: 16
+                        color: Qt.rgba(1, 1, 1, 0.08)
 
                         ColumnLayout {
+                            id: kcInner
                             anchors.fill: parent; anchors.margins: 16; spacing: 14
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 12
                                 Rectangle {
-                                    Layout.preferredWidth: 42
-                                    Layout.preferredHeight: 42
-                                    radius: 21
-                                    color: modelData.reachable ? "#CFA0FF" : "#292838"
-                                    Image { anchors.centerIn: parent; source: root.iconBase + (modelData.reachable ? "cc-phone-dark.svg" : "cc-phone-big.svg"); width: 20; height: 20; sourceSize.width: 20; sourceSize.height: 20; smooth: true }
+                                    Layout.preferredWidth: 42; Layout.preferredHeight: 42; radius: 21
+                                    color: modelData.reachable ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                                    Image { anchors.centerIn: parent; source: root.iconBase + "cc-phone-big.svg"; width: 20; height: 20; sourceSize.width: 20; sourceSize.height: 20; smooth: true }
                                 }
                                 ColumnLayout {
-                                    Layout.fillWidth: true; spacing: 2
-                                    Text { text: modelData.name; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 15; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                    RowLayout {
-                                        spacing: 6
-                                        Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: modelData.reachable ? "#5CE0A4" : "#7A7696" }
-                                        Text {
-                                            text: modelData.reachable ? (modelData.battery >= 0 ? ("Connected  ·  " + modelData.battery + "%") : "Connected") : "Offline"
-                                            color: modelData.reachable ? "#B9E8D4" : "#9C98B8"
-                                            font.family: "Adwaita Sans"; font.pixelSize: 12
-                                        }
+                                    Layout.fillWidth: true; spacing: 1
+                                    Text { text: modelData.name; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text {
+                                        text: modelData.reachable ? (modelData.battery >= 0 ? ("Connected, " + modelData.battery + "%") : "Connected") : "Offline"
+                                        color: modelData.reachable ? "#C5B8FF" : "#9692AD"
+                                        font.family: "Adwaita Sans"; font.pixelSize: 12
                                     }
                                 }
                             }
 
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 10
-                                Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 38; radius: 11
-                                    color: modelData.reachable ? (rgMa.containsMouse ? "#DFBCFF" : "#CFA0FF") : "#232232"
-                                    opacity: modelData.reachable ? 1.0 : 0.5
-                                    RowLayout {
-                                        anchors.centerIn: parent; spacing: 6
-                                        Image { visible: modelData.reachable; source: root.iconBase + "cc-ring.svg"; width: 15; height: 15; sourceSize.width: 15; sourceSize.height: 15; smooth: true }
-                                        Text { text: "Ring"; color: modelData.reachable ? "#100F19" : "#9C98B8"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            GridLayout {
+                                id: kcActionsGrid
+                                Layout.fillWidth: true; columns: 2; columnSpacing: 8; rowSpacing: 8
+                                opacity: modelData.reachable ? 1.0 : 0.42
+                                Repeater {
+                                    model: [
+                                        {"label": "Ring", "icon": "cc-ring.svg", "cmd": "kdeconnect-cli -d " + modelData.id + " --ring", "close": false, "primary": true},
+                                        {"label": "Send clip", "icon": "cc-send.svg", "cmd": "kdeconnect-cli -d " + modelData.id + " --send-clipboard", "close": false, "primary": false},
+                                        {"label": "Ping", "icon": "tb-bell.svg", "cmd": "kdeconnect-cli -d " + modelData.id + " --ping", "close": false, "primary": false},
+                                        {"label": "Files", "icon": "cc-folder.svg", "cmd": "nohup kioclient exec kdeconnect://" + modelData.id + "/ >/dev/null 2>&1 &", "close": true, "primary": false}
+                                    ]
+                                    Rectangle {
+                                        Layout.fillWidth: true; Layout.preferredHeight: 40; radius: 20
+                                        color: (modelData.primary && kcActionsGrid.opacity > 0.5) ? (kBtnMa.containsMouse ? "#A374EA" : "#8E5CD9") : (kBtnMa.containsMouse ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.085))
+                                        RowLayout {
+                                            anchors.centerIn: parent; spacing: 7
+                                            Image { source: root.iconBase + modelData.icon; Layout.preferredWidth: 14; Layout.preferredHeight: 14; sourceSize.width: 14; sourceSize.height: 14; smooth: true }
+                                            Text { text: modelData.label; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.Medium }
+                                        }
+                                        MouseArea {
+                                            id: kBtnMa; anchors.fill: parent; enabled: kcActionsGrid.opacity > 0.5; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: { if (modelData.close) root.expanded = false; root.run(modelData.cmd); }
+                                        }
                                     }
-                                    MouseArea { id: rgMa; anchors.fill: parent; enabled: modelData.reachable; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.run("kdeconnect-cli -d " + modelData.id + " --ring") }
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 38; radius: 11
-                                    color: sdMa.containsMouse ? "#2B293E" : "#232232"
-                                    opacity: modelData.reachable ? 1.0 : 0.5
-                                    RowLayout {
-                                        anchors.centerIn: parent; spacing: 6
-                                        Image { source: root.iconBase + "cc-send.svg"; width: 14; height: 14; sourceSize.width: 14; sourceSize.height: 14; smooth: true }
-                                        Text { text: "Send Clip"; color: "#EAEBF8"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.Medium }
-                                    }
-                                    MouseArea { id: sdMa; anchors.fill: parent; enabled: modelData.reachable; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.run("kdeconnect-cli -d " + modelData.id + " --send-clipboard") }
                                 }
                             }
                         }
@@ -1114,62 +1721,43 @@ PlasmoidItem {
                 }
 
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 12
-                    color: kcAppMa.containsMouse ? "#252236" : "#181724"
-                    border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.05)
-                    Text { anchors.centerIn: parent; text: "Open KDE Connect"; color: "#C494FF"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Layout.fillWidth: true; Layout.preferredHeight: 42; radius: 21
+                    color: kcAppMa.containsMouse ? Qt.rgba(1, 1, 1, 0.125) : Qt.rgba(1, 1, 1, 0.08)
+                    Text { anchors.centerIn: parent; text: "Open KDE Connect"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.Medium }
                     MouseArea { id: kcAppMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.expanded = false; root.run("nohup kdeconnect-app >/dev/null 2>&1 &"); } }
                 }
             }
 
-            // === SUB-VIEW: NOTIFICATIONS & DND ===
+            // === SUB-VIEW: NOTIFICATIONS & DND (Interactive!) ===
             ColumnLayout {
                 visible: root.activeTab === "notifications"
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: 14
 
                 SubHeader {
+                    iconBase: root.iconBase
                     titleText: "Notifications"
-                    subtitleText: root.dndOn ? "Do Not Disturb active" : (notifModel.count === 0 ? "All caught up" : notifModel.count + " alerts")
+                    subtitleText: root.dndOn ? "Do not disturb" : (notifModel.count === 0 ? "All caught up" : (notifModel.count + (notifModel.count === 1 ? " notification" : " notifications")))
                     rightIcon: "cc-trash.svg"
+                    onBackClicked: root.activeTab = "control"
                     onRightClicked: notifModel.clear(NotificationManager.Notifications.ClearExpired)
                 }
 
-                // DND Toggle Card
                 Rectangle {
-                    Layout.fillWidth: true; Layout.preferredHeight: 62; radius: 16
-                    color: root.dndOn ? "#241F3A" : "#181724"
-                    border.width: 1; border.color: root.dndOn ? "#C494FF" : Qt.rgba(1, 1, 1, 0.05)
-
+                    Layout.fillWidth: true; Layout.preferredHeight: 58; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.08)
                     RowLayout {
                         anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 14; spacing: 12
                         Rectangle {
-                            Layout.preferredWidth: 36
-                            Layout.preferredHeight: 36
-                            Layout.alignment: Qt.AlignVCenter
-                            radius: 18
-                            color: root.dndOn ? "#CFA0FF" : "#292838"
-                            Image { anchors.centerIn: parent; source: root.iconBase + (root.dndOn ? "cc-moon-dark.svg" : "tb-bell.svg"); width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true }
+                            Layout.preferredWidth: 34; Layout.preferredHeight: 34; radius: 17
+                            color: root.dndOn ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                            Image { anchors.centerIn: parent; source: root.iconBase + (root.dndOn ? "tb-bell-off.svg" : "tb-bell.svg"); width: 16; height: 16; sourceSize.width: 16; sourceSize.height: 16; smooth: true }
                         }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignVCenter
-                            spacing: 1
-                            Text { text: "Do Not Disturb"; color: "#F6F7FD"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                            Text { text: root.dndOn ? "Alerts muted" : "Popups enabled"; color: "#A29EBC"; font.family: "Adwaita Sans"; font.pixelSize: 12; Layout.fillWidth: true }
-                        }
-                        // Clean toggle pill
+                        Text { text: "Do not disturb"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; Layout.fillWidth: true }
                         Rectangle {
-                            Layout.preferredWidth: 44
-                            Layout.preferredHeight: 24
-                            Layout.alignment: Qt.AlignVCenter
-                            radius: 12
-                            color: root.dndOn ? "#CFA0FF" : "#2E2C40"
-                            Rectangle {
-                                width: 18; height: 18; radius: 9; color: root.dndOn ? "#100F19" : "#EAEBF8"
-                                anchors.verticalCenter: parent.verticalCenter
-                                x: root.dndOn ? 23 : 3
-                                Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                            }
+                            Layout.preferredWidth: 44; Layout.preferredHeight: 26; radius: 13
+                            color: root.dndOn ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.13)
+                            Behavior on color { ColorAnimation { duration: 140 } }
+                            Rectangle { width: 20; height: 20; radius: 10; anchors.verticalCenter: parent.verticalCenter; x: root.dndOn ? 21 : 3; color: "#FFFFFF"; Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } } }
                         }
                     }
                     MouseArea {
@@ -1181,41 +1769,142 @@ PlasmoidItem {
                     }
                 }
 
-                // Live Notification Feed
-                Item {
-                    Layout.fillWidth: true; Layout.fillHeight: true
+                Rectangle {
+                    Layout.fillWidth: true; Layout.fillHeight: true; radius: 16
+                    color: Qt.rgba(1, 1, 1, 0.065); clip: true
 
                     Text {
                         visible: notifModel.count === 0
                         anchors.centerIn: parent
                         text: "No notifications"
-                        color: "#7E7A9A"
+                        color: "#9692AD"
                         font.family: "Adwaita Sans"; font.pixelSize: 14
                     }
 
                     ListView {
                         visible: notifModel.count > 0
-                        anchors.fill: parent; clip: true; spacing: 8
+                        anchors.fill: parent; clip: true
                         model: notifModel
 
-                        delegate: Rectangle {
-                            width: ListView.view.width; height: 74; radius: 14; color: "#181724"
-                            border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.04)
+                        delegate: Item {
+                            id: notifRow
+                            readonly property int rowIdx: index
+                            readonly property var actNames: model.actionNames || []
+                            readonly property var actLabels: model.actionLabels || []
+                            readonly property var extraActions: {
+                                var list = [];
+                                for (var i = 0; i < actNames.length; i++) {
+                                    var aid = String(actNames[i]);
+                                    if (aid === "default") continue;
+                                    var lbl = (i < actLabels.length && actLabels[i]) ? String(actLabels[i]) : aid;
+                                    list.push({"id": aid, "label": lbl});
+                                }
+                                return list;
+                            }
+                            readonly property bool canOpen: !!(model.hasDefaultAction || (model.urls && model.urls.length > 0) || (model.desktopEntry && String(model.desktopEntry) !== ""))
+
+                            width: ListView.view.width
+                            implicitHeight: nInner.implicitHeight + 28
+                            height: implicitHeight
+
+                            Rectangle {
+                                visible: index > 0
+                                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 16; anchors.rightMargin: 16; height: 1
+                                color: Qt.rgba(1, 1, 1, 0.06)
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                topLeftRadius: index === 0 ? 16 : 0; topRightRadius: index === 0 ? 16 : 0
+                                bottomLeftRadius: index === notifModel.count - 1 ? 16 : 0; bottomRightRadius: index === notifModel.count - 1 ? 16 : 0
+                                color: nOpenMa.containsMouse ? Qt.rgba(1, 1, 1, 0.065) : "transparent"
+                            }
+
+                            MouseArea {
+                                id: nOpenMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: notifRow.canOpen ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: root.openNotification(notifRow.rowIdx, !!model.hasDefaultAction, model.actionNames, model.urls, model.desktopEntry, !!model.expired)
+                            }
 
                             RowLayout {
-                                anchors.fill: parent; anchors.margins: 12; spacing: 10
+                                id: nInner
+                                anchors.fill: parent
+                                anchors.leftMargin: 16; anchors.rightMargin: 12
+                                anchors.topMargin: 14; anchors.bottomMargin: 14
+                                spacing: 10
+
                                 ColumnLayout {
-                                    Layout.fillWidth: true; spacing: 2
-                                    Text { text: String(model.applicationName || "System"); color: "#C494FF"; font.family: "Adwaita Sans"; font.pixelSize: 11; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                    Text { text: String(model.summary || ""); color: "#F4F5FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                                    Text { visible: String(model.body || "") !== ""; text: String(model.body || ""); color: "#A4A0BE"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Layout.fillWidth: true; spacing: 4
+
+                                    RowLayout {
+                                        Layout.fillWidth: true; spacing: 8
+                                        Text {
+                                            text: String(model.applicationName || "System")
+                                            color: "#C5B8FF"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.DemiBold
+                                            elide: Text.ElideRight; Layout.fillWidth: true
+                                        }
+                                        Text {
+                                            text: root.relTime(model.updated || model.created)
+                                            color: "#8E8AA8"; font.family: "Adwaita Sans"; font.pixelSize: 12
+                                        }
+                                    }
+
+                                    Text {
+                                        text: String(model.summary || "")
+                                        color: "#F8F6FE"; font.family: "Adwaita Sans"; font.pixelSize: 14; font.weight: Font.Medium
+                                        elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Text {
+                                        visible: String(model.body || "") !== ""
+                                        text: String(model.body || "")
+                                        color: "#B4AFCB"; font.family: "Adwaita Sans"; font.pixelSize: 13
+                                        elide: Text.ElideRight; maximumLineCount: 2; wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Flow {
+                                        visible: notifRow.extraActions.length > 0 && !model.expired
+                                        Layout.fillWidth: true
+                                        Layout.topMargin: 4
+                                        spacing: 8
+                                        Repeater {
+                                            model: notifRow.extraActions
+                                            Rectangle {
+                                                height: 28; width: actLbl.implicitWidth + 20; radius: 9
+                                                color: actMa.containsMouse ? Qt.rgba(0.79, 0.64, 1.0, 0.28) : Qt.rgba(1, 1, 1, 0.08)
+                                                Text { id: actLbl; anchors.centerIn: parent; text: modelData.label; color: "#F3F2F8"; font.family: "Adwaita Sans"; font.pixelSize: 12; font.weight: Font.Medium }
+                                                MouseArea {
+                                                    id: actMa; anchors.fill: parent
+                                                    hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        notifModel.invokeAction(notifModel.index(notifRow.rowIdx, 0), modelData.id, NotificationManager.Notifications.Close);
+                                                        root.expanded = false;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                Item {
-                                    Layout.preferredWidth: 26
-                                    Layout.preferredHeight: 26
-                                    Layout.alignment: Qt.AlignVCenter
-                                    Image { anchors.centerIn: parent; source: root.iconBase + "cc-x.svg"; width: 14; height: 14; sourceSize.width: 14; sourceSize.height: 14; smooth: true; opacity: xMa.containsMouse ? 1.0 : 0.65 }
-                                    MouseArea { id: xMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: notifModel.close(notifModel.index(index, 0)) }
+
+                                ColumnLayout {
+                                    Layout.alignment: Qt.AlignTop
+                                    spacing: 6
+                                    Item {
+                                        Layout.preferredWidth: 26; Layout.preferredHeight: 26
+                                        Image { anchors.centerIn: parent; source: root.iconBase + "cc-x.svg"; width: 13; height: 13; sourceSize.width: 13; sourceSize.height: 13; smooth: true; opacity: xMa.containsMouse ? 1.0 : 0.50 }
+                                        MouseArea { id: xMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: notifModel.close(notifModel.index(notifRow.rowIdx, 0)) }
+                                    }
+                                    Item {
+                                        visible: !!model.configurable
+                                        Layout.preferredWidth: 26; Layout.preferredHeight: 26
+                                        Image { anchors.centerIn: parent; source: root.iconBase + "cc-gear.svg"; width: 13; height: 13; sourceSize.width: 13; sourceSize.height: 13; smooth: true; opacity: cfgMa.containsMouse ? 1.0 : 0.50 }
+                                        MouseArea { id: cfgMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: notifModel.configure(notifModel.index(notifRow.rowIdx, 0)) }
+                                    }
                                 }
                             }
                         }
@@ -1229,9 +1918,11 @@ PlasmoidItem {
                 Layout.fillWidth: true; Layout.fillHeight: true; spacing: 14
 
                 SubHeader {
+                    iconBase: root.iconBase
                     titleText: "Clipboard"
                     subtitleText: "Press Meta + V anywhere"
                     rightIcon: "cc-trash.svg"
+                    onBackClicked: root.activeTab = "control"
                     onRightClicked: clipModel.clearHistory()
                 }
 
@@ -1264,11 +1955,9 @@ PlasmoidItem {
                             }
 
                             width: ListView.view.width
-                            height: isImage ? 108 : (isUrl ? 86 : Math.max(52, Math.min(88, clipTxt.implicitHeight + 24)))
-                            radius: 14
-                            color: cMa.containsMouse ? "#222034" : "#181724"
-                            border.width: 1
-                            border.color: index === 0 ? Qt.rgba(0.76, 0.58, 1.0, 0.40) : Qt.rgba(1, 1, 1, 0.04)
+                            height: isImage ? 104 : (isUrl ? 82 : Math.max(50, Math.min(84, clipTxt.implicitHeight + 22)))
+                            radius: 16
+                            color: cMa.containsMouse ? Qt.rgba(1, 1, 1, 0.125) : Qt.rgba(1, 1, 1, 0.075)
 
                             MouseArea {
                                 id: cMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor

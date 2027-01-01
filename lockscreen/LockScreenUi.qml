@@ -591,17 +591,17 @@ Item {
             }
         }
 
-        // Sleek Media Strip at bottom-left (mirrors the home screen media widget)
+        // Ambient Album-Art Media Deck at bottom-left (mirrors Control Centre & desktop widget)
         Loader {
             anchors.left: parent.left
             anchors.leftMargin: 36
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: 24
-            width: 308
+            anchors.bottomMargin: 26
+            width: 348
             height: item ? item.implicitHeight : 0
             active: config.showMediaControls
             source: "MediaControls.qml"
-            opacity: lockScreenRoot.uiVisible ? 0.95 : 0.80
+            opacity: lockScreenRoot.uiVisible ? 0.98 : 0.92
             Behavior on opacity { NumberAnimation { duration: 220 } }
         }
 
