@@ -90,6 +90,35 @@ PlasmoidItem {
         if (root.pinsRev !== "") root.reloadPins();
     }
 
+    function listsEqual(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        for (var i = 0; i < a.length; i++) {
+            if (String(a[i]) !== String(b[i])) return false;
+        }
+        return true;
+    }
+
+    function launcherKey(urlStr) {
+        var s = String(urlStr || "").trim();
+        if (s === "preferred://filemanager") return "applications:org.kde.dolphin.desktop";
+        return s;
+    }
+
+    function dedupeLaunchers(list) {
+        if (!Array.isArray(list)) return [];
+        var seen = {};
+        var out = [];
+        for (var i = 0; i < list.length; i++) {
+            var raw = String(list[i] || "").trim();
+            if (!raw) continue;
+            var key = root.launcherKey(raw);
+            if (seen[key]) continue;
+            seen[key] = true;
+            out.push(raw);
+        }
+        return out;
+    }
+
     Component.onCompleted: {
         clearPanelBackground();
         try {
@@ -127,7 +156,7 @@ PlasmoidItem {
     readonly property real maxScale: 1.44
     readonly property real effectRadius: 150.0
 
-    // Hover & animation state
+    // Hover & animation state (single unified pointer owner — zero feedback loops)
     property bool pointerInside: false
     property real targetHoverX: 0.0
     property real smoothHoverX: 0.0
@@ -136,6 +165,13 @@ PlasmoidItem {
 
     property int hoveredIndex: -1
     property string hoveredLabel: ""
+    property int lastBounceIdx: -1
+    property int lastBounceTick: 0
+
+    function triggerBounce(idx) {
+        root.lastBounceIdx = idx;
+        root.lastBounceTick += 1;
+    }
 
     property bool menuOpen: appMenu.status === PlasmaExtras.Menu.Open || appMenu.status === PlasmaExtras.Menu.Opening
         || trashMenu.status === PlasmaExtras.Menu.Open || trashMenu.status === PlasmaExtras.Menu.Opening
@@ -143,10 +179,14 @@ PlasmoidItem {
     // Drag-to-reorder state
     property bool isDragging: false
     property bool didDrag: false
+    property bool suppressDragAnim: false
+    property int pressIndex: -1
     property int dragSourceIndex: -1
     property int dragTargetIndex: -1
     property real dragStartX: 0.0
     property real dragOffsetX: 0.0
+    property real pointerDownX: 0.0
+    property real pointerDownY: 0.0
 
     property int ctxIndex: -1
     property bool ctxIsRunning: false
@@ -192,13 +232,22 @@ PlasmoidItem {
                 var raw = data.stdout.trim();
                 if (raw === "__MISSING__") {
                     // Seed pins file so the App Launcher can add/remove accurately
-                    root.saveLaunchers(root.defaultLaunchers);
+                    root.saveLaunchers(root.defaultLaunchers, true);
                 } else if (raw.length > 1) {
                     try {
                         var parsed = JSON.parse(raw);
                         if (Array.isArray(parsed) && parsed.length > 0) {
-                            root.persistedLaunchers = parsed;
-                            tasksModel.launcherList = parsed;
+                            var clean = root.dedupeLaunchers(parsed);
+                            if (clean.length > 0) {
+                                var hadDupes = clean.length !== parsed.length;
+                                root.persistedLaunchers = clean;
+                                if (!root.listsEqual(tasksModel.launcherList, clean)) {
+                                    tasksModel.launcherList = clean;
+                                }
+                                if (hadDupes) {
+                                    root.saveLaunchers(clean, false);
+                                }
+                            }
                         }
                     } catch (e) {}
                 }
@@ -213,57 +262,115 @@ PlasmoidItem {
         onNewData: function(src, data) { disconnectSource(src); }
     }
 
-    function saveLaunchers(list) {
-        root.persistedLaunchers = list;
-        tasksModel.launcherList = list;
-        var payload = JSON.stringify(list).replace(/'/g, "'\\''");
+    function saveLaunchers(list, applyToModel) {
+        var clean = root.dedupeLaunchers(list);
+        root.persistedLaunchers = clean;
+        if (applyToModel && !root.listsEqual(tasksModel.launcherList, clean)) {
+            tasksModel.launcherList = clean;
+        }
+        var payload = JSON.stringify(clean).replace(/'/g, "'\\''");
         cmdExec.connectSource("mkdir -p \"$HOME/.local/share\" && printf '%s' '" + payload + "' > \"$HOME/.local/share/twilight-dock-pins.json\"");
     }
 
     function extractPinnedOrder() {
         var cur = root.persistedLaunchers !== null ? root.persistedLaunchers : tasksModel.launcherList;
-        var pinnedSet = {};
+        var keyToRaw = {};
+        var matched = {};
         for (var i = 0; i < cur.length; i++) {
-            pinnedSet[String(cur[i])] = false;
+            var raw = String(cur[i]);
+            var k = root.launcherKey(raw);
+            if (!keyToRaw[k]) keyToRaw[k] = raw;
+            matched[k] = false;
         }
         var ordered = [];
         for (var r = 0; r < tasksModel.count; r++) {
             var midx = tasksModel.makeModelIndex(r);
             var url = String(tasksModel.data(midx, TaskManager.AbstractTasksModel.LauncherUrlWithoutIcon) || "");
-            if (url && pinnedSet.hasOwnProperty(url) && !pinnedSet[url]) {
-                pinnedSet[url] = true;
-                ordered.push(url);
+            var uk = root.launcherKey(url);
+            if (uk && Object.prototype.hasOwnProperty.call(matched, uk) && !matched[uk]) {
+                matched[uk] = true;
+                ordered.push(keyToRaw[uk] || url);
             }
         }
         for (var j = 0; j < cur.length; j++) {
-            var u = String(cur[j]);
-            if (!pinnedSet[u]) ordered.push(u);
+            var rawJ = String(cur[j]);
+            var kj = root.launcherKey(rawJ);
+            if (!matched[kj]) {
+                matched[kj] = true;
+                ordered.push(rawJ);
+            }
         }
-        return ordered;
+        return root.dedupeLaunchers(ordered);
     }
 
     function moveDockItem(fromIdx, toIdx) {
         var n = tasksModel.count;
         if (fromIdx < 0 || toIdx < 0 || fromIdx >= n || toIdx >= n || fromIdx === toIdx) return;
+        root.suppressDragAnim = true;
         tasksModel.move(fromIdx, toIdx);
         tasksModel.syncLaunchers();
         Qt.callLater(function() {
             var ordered = root.extractPinnedOrder();
-            if (ordered.length > 0) root.saveLaunchers(ordered);
+            if (ordered.length > 0) root.saveLaunchers(ordered, false);
+            root.suppressDragAnim = false;
+            if (root.dockPillRef) root.syncDockBlurMask(root.dockPillRef, true);
         });
     }
 
-    function dropIndexForX(localX) {
+    function dropIndexForCenteredX(hx) {
         var n = tasksModel.count;
         if (n <= 1) return 0;
-        var ls = root.layoutState;
-        var leftEdge = (dockRootRef ? dockRootRef.width : ls.restWidth) * 0.5 - ls.restWidth * 0.5;
-        var rel = localX - leftEdge;
+        var tw = root.totalRestWidth();
+        var rel = hx + tw * 0.5;
         var idx = Math.floor(rel / root.baseSlotWidth);
         return Math.max(0, Math.min(n - 1, idx));
     }
 
+    // Contiguous midpoint Voronoi hit-test on visual magnified centers (0 dead gaps, 0 overlaps!)
+    function slotIndexForCenteredX(hx) {
+        var ls = root.layoutState;
+        var count = ls.scales.length;
+        if (count <= 0) return -1;
+        var n = tasksModel.count;
+        var tw = ls.restWidth;
+        var bestIdx = -1;
+        var bestDist = 1e9;
+        for (var i = 0; i < count; i++) {
+            var vc = i * root.baseSlotWidth + (i >= n ? root.dividerWidth : 0) + root.baseSlotWidth * 0.5 - tw * 0.5 + ls.dxs[i];
+            var d = Math.abs(hx - vc);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
+    function appNameAt(idx) {
+        var n = tasksModel.count;
+        if (idx === n) return "Trash";
+        if (idx < 0 || idx > n) return "";
+        var midx = tasksModel.makeModelIndex(idx);
+        var nm = tasksModel.data(midx, TaskManager.AbstractTasksModel.AppName);
+        if (!nm) nm = tasksModel.data(midx, 0);
+        return root.friendlyName(nm);
+    }
+
+    function taskModelSnapshot(idx) {
+        var midx = tasksModel.makeModelIndex(idx);
+        return {
+            IsWindow: !!tasksModel.data(midx, TaskManager.AbstractTasksModel.IsWindow),
+            ChildCount: Number(tasksModel.data(midx, TaskManager.AbstractTasksModel.ChildCount) || 0),
+            IsActive: !!tasksModel.data(midx, TaskManager.AbstractTasksModel.IsActive),
+            IsMinimized: !!tasksModel.data(midx, TaskManager.AbstractTasksModel.IsMinimized),
+            LauncherUrlWithoutIcon: String(tasksModel.data(midx, TaskManager.AbstractTasksModel.LauncherUrlWithoutIcon) || ""),
+            AppName: String(tasksModel.data(midx, TaskManager.AbstractTasksModel.AppName) || ""),
+            display: String(tasksModel.data(midx, 0) || "")
+        };
+    }
+
     property Item dockRootRef: null
+    property Item menuAnchorRef: null
 
     function slotDragShift(idx) {
         if (!root.isDragging || idx === root.dragSourceIndex) return 0.0;
@@ -276,26 +383,28 @@ PlasmoidItem {
 
     function togglePinnedUrl(urlStr) {
         if (!urlStr) return;
+        var targetKey = root.launcherKey(urlStr);
         var src = root.persistedLaunchers !== null ? root.persistedLaunchers : tasksModel.launcherList;
         var next = [];
         var removed = false;
         for (var i = 0; i < src.length; i++) {
             var cur = String(src[i]);
-            if (cur === String(urlStr)) {
+            if (root.launcherKey(cur) === targetKey) {
                 removed = true;
             } else {
                 next.push(cur);
             }
         }
         if (!removed) next.push(String(urlStr));
-        root.saveLaunchers(next);
+        root.saveLaunchers(next, true);
     }
 
     function isUrlPinned(urlStr) {
         if (!urlStr) return false;
+        var targetKey = root.launcherKey(urlStr);
         var cur = tasksModel.launcherList;
         for (var i = 0; i < cur.length; i++) {
-            if (String(cur[i]) === String(urlStr)) return true;
+            if (root.launcherKey(cur[i]) === targetKey) return true;
         }
         return false;
     }
@@ -562,35 +671,20 @@ PlasmoidItem {
 
     fullRepresentation: Item {
         id: dockRoot
-        Layout.minimumWidth: root.totalRestWidth() + 40
-        Layout.preferredWidth: root.totalRestWidth() + 260
+        readonly property int neededMin: root.totalRestWidth() + 108
+        readonly property int neededPref: root.totalRestWidth() + 140
+        Layout.minimumWidth: Math.min(1880, neededMin)
+        Layout.preferredWidth: Math.min(1880, neededPref)
         Layout.maximumWidth: 1880
         Layout.fillHeight: true
         Component.onCompleted: root.dockRootRef = dockRoot
+        onWidthChanged: root.scheduleMaskSync()
 
-        HoverHandler {
-            id: dockHover
-            blocking: false
-            enabled: !root.menuOpen
-            onHoveredChanged: {
-                if (hovered) {
-                    root.notePointer(point.position.x - dockRoot.width * 0.5);
-                } else {
-                    root.beginLeave();
-                }
-            }
-            onPointChanged: {
-                if (hovered) {
-                    root.notePointer(point.position.x - dockRoot.width * 0.5);
-                }
-            }
-        }
-
-        // Borderless frosted twilight glass pill (smooth width, throttled KWin blur mask)
+        // Borderless frosted twilight glass pill (smooth width, always-synced KWin blur mask)
         Rectangle {
             id: dockPill
             height: root.pillHeight
-            width: root.layoutState.restWidth + root.layoutState.totalExtra + 32
+            width: Math.min(dockRoot.width - 8, root.layoutState.restWidth + root.layoutState.totalExtra + 32)
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: root.pillBottomMargin
@@ -602,12 +696,24 @@ PlasmoidItem {
                 root.dockPillRef = dockPill;
                 Qt.callLater(function() { root.syncDockBlurMask(dockPill, true); });
             }
+            onXChanged: root.scheduleMaskSync()
+            onWidthChanged: root.scheduleMaskSync()
+        }
+
+        // Dynamic anchor item placed precisely at the hovered icon's visual center for native menus
+        Item {
+            id: menuAnchor
+            width: 2
+            height: 2
+            x: dockRoot.width * 0.5
+            y: dockRoot.height - root.pillBottomMargin - root.pillHeight - 6
+            Component.onCompleted: root.menuAnchorRef = menuAnchor
         }
 
         // Floating tooltip pill above hovered icon
         Rectangle {
             id: tipPill
-            visible: root.pointerInside && !root.menuOpen && root.hoveredLabel !== "" && root.hoveredIndex >= 0
+            visible: root.pointerInside && !root.menuOpen && !root.isDragging && root.hoveredLabel !== "" && root.hoveredIndex >= 0
             opacity: visible ? 1.0 : 0.0
             height: 26
             width: tipTxt.implicitWidth + 20
@@ -659,6 +765,15 @@ PlasmoidItem {
                     height: iconRow.height
                     z: (root.isDragging && root.dragSourceIndex === taskSlot.index) ? 50 : 0
 
+                    Connections {
+                        target: root
+                        function onLastBounceTickChanged() {
+                            if (root.lastBounceIdx === taskSlot.index && root.lastBounceTick > 0) {
+                                bounceAnim.restart();
+                            }
+                        }
+                    }
+
                     SequentialAnimation {
                         id: bounceAnim
                         NumberAnimation { target: taskSlot; property: "bounceY"; to: -10; duration: 100; easing.type: Easing.OutQuad }
@@ -674,7 +789,8 @@ PlasmoidItem {
                         opacity: dragged ? 0.94 : 1.0
                         transform: Translate { x: taskSlot.dx + (iconVisual.dragged ? root.dragOffsetX : iconVisual.smoothShift) }
                         Behavior on smoothShift {
-                            NumberAnimation { duration: 150; easing.type: Easing.OutCubic }
+                            enabled: !root.suppressDragAnim
+                            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
                         }
 
                         Item {
@@ -708,92 +824,6 @@ PlasmoidItem {
                             color: taskSlot.isActive ? "#C494FF" : Qt.rgba(0.80, 0.72, 0.96, 0.70)
                             Behavior on width { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                         }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            preventStealing: root.isDragging && root.dragSourceIndex === taskSlot.index
-                            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-                            cursorShape: (root.isDragging && root.dragSourceIndex === taskSlot.index) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                            onEntered: {
-                                if (!root.isDragging) {
-                                    root.hoveredIndex = taskSlot.index;
-                                    root.hoveredLabel = root.friendlyName(taskSlot.model.AppName || taskSlot.model.display);
-                                }
-                            }
-                            onPressed: function(m) {
-                                if (m.button === Qt.LeftButton) {
-                                    root.didDrag = false;
-                                    root.dragStartX = mapToItem(dockRoot, m.x, m.y).x;
-                                }
-                            }
-                            onPositionChanged: function(m) {
-                                var p = mapToItem(dockRoot, m.x, m.y);
-                                if (m.buttons & Qt.LeftButton) {
-                                    var delta = p.x - root.dragStartX;
-                                    if (!root.isDragging && Math.abs(delta) >= 8) {
-                                        root.isDragging = true;
-                                        root.didDrag = true;
-                                        root.dragSourceIndex = taskSlot.index;
-                                        root.dragTargetIndex = taskSlot.index;
-                                        root.dragOffsetX = delta;
-                                        root.hoveredIndex = -1;
-                                        root.hoveredLabel = "";
-                                        root.pointerInside = false;
-                                        root.wakeAnim();
-                                        return;
-                                    }
-                                    if (root.isDragging && root.dragSourceIndex === taskSlot.index) {
-                                        root.dragOffsetX = delta;
-                                        root.dragTargetIndex = root.dropIndexForX(p.x);
-                                        return;
-                                    }
-                                }
-                                root.notePointer(p.x - dockRoot.width * 0.5);
-                                root.hoveredIndex = taskSlot.index;
-                                root.hoveredLabel = root.friendlyName(taskSlot.model.AppName || taskSlot.model.display);
-                            }
-                            onReleased: function(m) {
-                                if (root.isDragging && root.dragSourceIndex === taskSlot.index) {
-                                    var fromIdx = root.dragSourceIndex;
-                                    var toIdx = root.dragTargetIndex;
-                                    root.isDragging = false;
-                                    root.dragSourceIndex = -1;
-                                    root.dragTargetIndex = -1;
-                                    root.dragOffsetX = 0.0;
-                                    if (fromIdx !== toIdx) {
-                                        root.moveDockItem(fromIdx, toIdx);
-                                    }
-                                }
-                            }
-                            onCanceled: {
-                                if (root.isDragging && root.dragSourceIndex === taskSlot.index) {
-                                    root.isDragging = false;
-                                    root.dragSourceIndex = -1;
-                                    root.dragTargetIndex = -1;
-                                    root.dragOffsetX = 0.0;
-                                }
-                            }
-                            onClicked: function(m) {
-                                if (m.button === Qt.RightButton) {
-                                    root.openAppMenu(taskSlot.index, iconWrap, taskSlot.model);
-                                    return;
-                                }
-                                if (root.didDrag) {
-                                    root.didDrag = false;
-                                    return;
-                                }
-                                bounceAnim.restart();
-                                var midx = tasksModel.makeModelIndex(taskSlot.index);
-                                if (m.button === Qt.MiddleButton) {
-                                    tasksModel.requestNewInstance(midx);
-                                } else if (taskSlot.isActive) {
-                                    tasksModel.requestToggleMinimized(midx);
-                                } else {
-                                    tasksModel.requestActivate(midx);
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -805,8 +835,8 @@ PlasmoidItem {
                 height: iconRow.height
                 readonly property real divShift: {
                     var n = tasksModel.count;
-                    if (n <= 0) return 0;
                     var ls = root.layoutState;
+                    if (n <= 0 || ls.dxs.length <= n || ls.scales.length <= n) return 0;
                     var lastEdge = ls.dxs[n - 1] + root.baseSlotWidth * (ls.scales[n - 1] - 1.0) * 0.5;
                     var trashEdge = ls.dxs[n] - root.baseSlotWidth * (ls.scales[n] - 1.0) * 0.5;
                     return 0.5 * (lastEdge + trashEdge);
@@ -832,6 +862,15 @@ PlasmoidItem {
 
                 width: root.baseSlotWidth
                 height: iconRow.height
+
+                Connections {
+                    target: root
+                    function onLastBounceTickChanged() {
+                        if (root.lastBounceIdx === trashSlot.trashIdx && root.lastBounceTick > 0) {
+                            trashBounce.restart();
+                        }
+                    }
+                }
 
                 SequentialAnimation {
                     id: trashBounce
@@ -862,32 +901,152 @@ PlasmoidItem {
                             animated: false
                         }
                     }
+                }
+            }
+        }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: {
-                            root.hoveredIndex = trashSlot.trashIdx;
-                            root.hoveredLabel = "Trash";
+        // Single unified non-transforming pointer layer over the pill + zoomed icon height:
+        // - Zero dead gaps between magnified icons
+        // - Zero overlapping sibling MouseAreas
+        // - Zero Translate-induced hover/drag feedback jitter!
+        MouseArea {
+            id: dockPointer
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: root.pillBottomMargin
+            width: Math.max(dockPill.width, root.totalRestWidth() + 32)
+            height: root.pillHeight + 28
+            hoverEnabled: true
+            preventStealing: root.isDragging
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+            cursorShape: root.isDragging ? Qt.ClosedHandCursor : (root.hoveredIndex >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor)
+            z: 30
+
+            function centeredX(mx) {
+                return mx - dockPointer.width * 0.5;
+            }
+
+            function updateHover(mx) {
+                if (root.menuOpen || root.isDragging) return;
+                var hx = centeredX(mx);
+                root.notePointer(hx);
+                var idx = root.slotIndexForCenteredX(hx);
+                if (idx !== root.hoveredIndex) {
+                    root.hoveredIndex = idx;
+                    root.hoveredLabel = root.appNameAt(idx);
+                }
+            }
+
+            onEntered: function() {
+                updateHover(mouseX);
+            }
+            onExited: {
+                if (!root.isDragging) root.beginLeave();
+            }
+            onPressed: function(m) {
+                var hx = centeredX(m.x);
+                var idx = root.slotIndexForCenteredX(hx);
+                root.pressIndex = idx;
+                root.pointerDownX = hx;
+                root.pointerDownY = m.y;
+                if (m.button === Qt.LeftButton) {
+                    root.didDrag = false;
+                    root.dragStartX = hx;
+                }
+            }
+            onPositionChanged: function(m) {
+                var hx = centeredX(m.x);
+                if (m.buttons & Qt.LeftButton) {
+                    if (root.pressIndex >= 0 && root.pressIndex < tasksModel.count) {
+                        var delta = hx - root.dragStartX;
+                        if (!root.isDragging && Math.abs(delta) >= 10) {
+                            root.isDragging = true;
+                            root.didDrag = true;
+                            root.dragSourceIndex = root.pressIndex;
+                            root.dragTargetIndex = root.pressIndex;
+                            root.dragOffsetX = delta;
+                            root.hoveredIndex = -1;
+                            root.hoveredLabel = "";
+                            root.pointerInside = false;
+                            root.wakeAnim();
+                            return;
                         }
-                        onPositionChanged: function(m) {
-                            var p = mapToItem(dockRoot, m.x, m.y);
-                            root.notePointer(p.x - dockRoot.width * 0.5);
-                            root.hoveredIndex = trashSlot.trashIdx;
-                            root.hoveredLabel = "Trash";
-                        }
-                        onClicked: function(m) {
-                            if (m.button === Qt.RightButton) {
-                                root.openTrashMenu(trashWrap);
-                                return;
-                            }
-                            trashBounce.restart();
-                            cmdExec.connectSource("nohup dolphin trash:/ >/dev/null 2>&1 &");
+                        if (root.isDragging) {
+                            root.dragOffsetX = delta;
+                            root.dragTargetIndex = root.dropIndexForCenteredX(hx);
+                            return;
                         }
                     }
+                    return;
                 }
+                updateHover(m.x);
+            }
+            onReleased: function(m) {
+                if (root.isDragging) {
+                    var fromIdx = root.dragSourceIndex;
+                    var toIdx = root.dragTargetIndex;
+                    root.suppressDragAnim = true;
+                    root.isDragging = false;
+                    root.dragSourceIndex = -1;
+                    root.dragTargetIndex = -1;
+                    root.dragOffsetX = 0.0;
+                    if (fromIdx !== toIdx) {
+                        root.moveDockItem(fromIdx, toIdx);
+                    } else {
+                        Qt.callLater(function() { root.suppressDragAnim = false; });
+                    }
+                }
+            }
+            onCanceled: {
+                if (root.isDragging) {
+                    root.suppressDragAnim = true;
+                    root.isDragging = false;
+                    root.dragSourceIndex = -1;
+                    root.dragTargetIndex = -1;
+                    root.dragOffsetX = 0.0;
+                    Qt.callLater(function() { root.suppressDragAnim = false; });
+                }
+            }
+            onClicked: function(m) {
+                var idx = root.pressIndex;
+                root.pressIndex = -1;
+                if (root.didDrag) {
+                    root.didDrag = false;
+                    return;
+                }
+                if (idx < 0) idx = root.slotIndexForCenteredX(centeredX(m.x));
+                var n = tasksModel.count;
+                if (idx < 0 || idx > n) return;
+
+                if (m.button === Qt.RightButton) {
+                    if (root.menuAnchorRef) {
+                        root.menuAnchorRef.x = root.slotCenterX(dockRoot.width, idx);
+                    }
+                    if (idx === n) {
+                        root.openTrashMenu(root.menuAnchorRef || dockRoot);
+                    } else {
+                        root.openAppMenu(idx, root.menuAnchorRef || dockRoot, root.taskModelSnapshot(idx));
+                    }
+                    return;
+                }
+
+                root.triggerBounce(idx);
+                if (idx === n) {
+                    cmdExec.connectSource("nohup dolphin trash:/ >/dev/null 2>&1 &");
+                    return;
+                }
+                var midx = tasksModel.makeModelIndex(idx);
+                if (m.button === Qt.MiddleButton) {
+                    tasksModel.requestNewInstance(midx);
+                } else {
+                    var snap = root.taskModelSnapshot(idx);
+                    if (snap.IsActive) tasksModel.requestToggleMinimized(midx);
+                    else tasksModel.requestActivate(midx);
+                }
+            }
+            onDoubleClicked: function(m) {
+                // Keep double-clicks harmlessly suppressed (clicks already fired)
+                m.accepted = true;
             }
         }
     }
