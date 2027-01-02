@@ -43,12 +43,15 @@ ColumnLayout {
         onTriggered: nlView.runCmd("qdbus6 org.kde.KWin /org/kde/KWin/NightLight preview " + nlView.queuedPreviewTemp)
     }
 
+    readonly property bool nightPaused: !!Brightness.NightLightInhibitor.inhibited
+    readonly property bool nightWarm: nlView.nightOn && !nlView.nightPaused && nlView.nightTemp < 6500
+
     spacing: 14
 
     SubHeader {
         iconBase: nlView.iconBase
         titleText: "Display & Light"
-        subtitleText: nlView.nightOn ? ("Night Light active, " + nlView.nightTemp + "K") : (Brightness.NightLightInhibitor.inhibited ? "Night Light suspended" : "Standard daylight color")
+        subtitleText: nlView.nightPaused ? "Night Light paused" : (nlView.nightWarm ? ("Warm tint active, " + nlView.nightTemp + "K") : (nlView.nightOn ? "Auto schedule active" : "Night Light off"))
         rightIcon: "cc-gear.svg"
         onBackClicked: {
             nlView.stopPreviewIfActive();
@@ -82,13 +85,13 @@ ColumnLayout {
                         anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 11
                         Rectangle {
                             Layout.preferredWidth: 36; Layout.preferredHeight: 36; radius: 18
-                            color: nlView.nightOn ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
+                            color: nlView.nightWarm ? "#8E5CD9" : Qt.rgba(1, 1, 1, 0.11)
                             Image { anchors.centerIn: parent; source: nlView.iconBase + "cc-moon-light.svg"; width: 17; height: 17; sourceSize.width: 17; sourceSize.height: 17; smooth: true }
                         }
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 1
                             Text { text: "Night Light"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                            Text { text: nlView.nightOn ? "On" : "Off"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { text: nlView.nightPaused ? "Paused" : (nlView.nightWarm ? (nlView.nightTemp + "K") : (nlView.nightOn ? "Auto" : "Off")); color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
                     }
                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: nlView.nightToggled() }
@@ -96,13 +99,13 @@ ColumnLayout {
 
                 Rectangle {
                     Layout.fillWidth: true; Layout.preferredHeight: 60; radius: 16
-                    color: Brightness.NightLightInhibitor.inhibited ? Qt.rgba(0.56, 0.36, 0.85, 0.22) : Qt.rgba(1, 1, 1, 0.08)
+                    color: schMa.containsMouse ? Qt.rgba(1, 1, 1, 0.125) : Qt.rgba(1, 1, 1, 0.08)
                     ColumnLayout {
                         anchors.centerIn: parent; spacing: 1
-                        Text { Layout.alignment: Qt.AlignHCenter; text: "Suspend"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                        Text { Layout.alignment: Qt.AlignHCenter; text: Brightness.NightLightInhibitor.inhibited ? "Paused now" : "Keep schedule"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
+                        Text { Layout.alignment: Qt.AlignHCenter; text: "Schedule"; color: "#F7F6FC"; font.family: "Adwaita Sans"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                        Text { Layout.alignment: Qt.AlignHCenter; text: "Sun & times"; color: "#9D99B5"; font.family: "Adwaita Sans"; font.pixelSize: 11 }
                     }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Brightness.NightLightInhibitor.toggleInhibition() }
+                    MouseArea { id: schMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: nlView.openSettings("nohup kcmshell6 kcm_nighttime >/dev/null 2>&1 &") }
                 }
             }
 

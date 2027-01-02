@@ -185,9 +185,13 @@ PlasmoidItem {
         return "On";
     }
 
+    readonly property bool nightPaused: !!Brightness.NightLightInhibitor.inhibited
+    readonly property bool nightWarm: root.nightOn && !root.nightPaused && root.nightTemp < 6500
+
     readonly property string nightTileSubtitle: {
-        if (Brightness.NightLightInhibitor.inhibited) return "Paused";
-        if (root.nightOn) return root.nightTemp + "K";
+        if (root.nightPaused) return "Paused";
+        if (root.nightWarm) return root.nightTemp + "K";
+        if (root.nightOn) return "Auto";
         return "Off";
     }
 
@@ -1238,13 +1242,13 @@ PlasmoidItem {
                     }
 
                     BentoTile {
-                        active: root.nightOn
+                        active: root.nightWarm
                         title: "Night Light"
                         subtitle: root.nightTileSubtitle
                         iconFile: "cc-moon-light.svg"
                         onTileClicked: {
-                            root.nightOn = !root.nightOn;
-                            root.run("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut 'Toggle Night Color'");
+                            Brightness.NightLightInhibitor.toggleInhibition();
+                            fullStatusSrc.connectSource(root.fullCmd);
                         }
                     }
 
@@ -1443,7 +1447,10 @@ PlasmoidItem {
                 onBackRequested: root.activeTab = "control"
                 onRunCmd: function(c) { root.run(c); }
                 onOpenSettings: function(cmd) { root.expanded = false; root.run(cmd); }
-                onNightToggled: { root.nightOn = !root.nightOn; root.run("qdbus6 org.kde.kglobalaccel /component/kwin invokeShortcut 'Toggle Night Color'"); }
+                onNightToggled: {
+                    Brightness.NightLightInhibitor.toggleInhibition();
+                    fullStatusSrc.connectSource(root.fullCmd);
+                }
             }
 
             // === TAB: WEATHER ===

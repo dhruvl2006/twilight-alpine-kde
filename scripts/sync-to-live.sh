@@ -171,10 +171,21 @@ sync_configs() {
 }
 
 sync_wallpaper_script() {
-    echo "Syncing twilight-wallpaper.sh -> $HOME/.local/bin/twilight-wallpaper.sh"
-    run mkdir -p "$HOME/.local/bin"
+    echo "Syncing twilight-wallpaper.sh & systemd units -> $HOME/.local/bin / $HOME/.config/systemd/user"
+    run mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
     run cp -f "$REPO_DIR/scripts/twilight-wallpaper.sh" "$HOME/.local/bin/twilight-wallpaper.sh"
     run chmod +x "$HOME/.local/bin/twilight-wallpaper.sh"
+    if [ "$DRY_RUN" -eq 0 ]; then
+        sed "s|__HOME__|$HOME|g" "$REPO_DIR/scripts/twilight-wallpaper.service.in" > "$HOME/.config/systemd/user/twilight-wallpaper.service"
+    else
+        echo "[dry-run] render $REPO_DIR/scripts/twilight-wallpaper.service.in -> $HOME/.config/systemd/user/twilight-wallpaper.service"
+    fi
+    run cp -f "$REPO_DIR/scripts/twilight-wallpaper.timer" "$HOME/.config/systemd/user/twilight-wallpaper.timer"
+    if command -v systemctl >/dev/null 2>&1; then
+        run systemctl --user daemon-reload || true
+        run systemctl --user restart twilight-wallpaper.timer || true
+        run systemctl --user start twilight-wallpaper.service || true
+    fi
 }
 
 RESTART_PLASMA=0

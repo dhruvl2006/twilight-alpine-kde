@@ -172,8 +172,8 @@ Item {
             }
         }
 
-        function onPamTimeoutChanged() {
-            if (!authenticator.pamTimeout && lockScreenUi.pendingPassword.length > 0) {
+        function onInPasswordDelayChanged() {
+            if (!authenticator.inPasswordDelay && lockScreenUi.pendingPassword.length > 0) {
                 authenticator.respond(lockScreenUi.pendingPassword);
                 lockScreenUi.pendingPassword = "";
                 mainBlock.enabled = true;
@@ -571,7 +571,7 @@ Item {
                 }
 
                 onPasswordResult: password => {
-                    if (authenticator.pamTimeout) {
+                    if (authenticator.inPasswordDelay) {
                         lockScreenUi.pendingPassword = password;
                         mainBlock.enabled = false;
                     } else {

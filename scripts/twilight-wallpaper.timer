@@ -1,9 +1,11 @@
 [Unit]
-Description=Run Twilight Alpine dynamic wallpaper switcher every 30 minutes
+Description=Run Twilight Alpine dynamic wallpaper switcher on schedule
 
 [Timer]
 OnBootSec=15s
-OnUnitActiveSec=30min
+OnCalendar=*:0/15
+Persistent=true
+AccuracySec=1min
 Unit=twilight-wallpaper.service
 
 [Install]
